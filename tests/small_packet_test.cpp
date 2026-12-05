@@ -27,15 +27,17 @@ int main() {
     expect_accept(rx, frame, n, one);
     assert(rx.receive(frame, n, frame, sizeof(frame)) == -1);
 
-    // Force the sender through the uint32_t wrap boundary. 0xfffffffe,
-    // 0xffffffff, 0 and 1 must all be considered monotonically newer.
+    // Use a fresh receive epoch for the wrap test. 0xfffffffe, 0xffffffff,
+    // 0 and 1 are a continuous monotonic sequence under serial arithmetic.
+    small_packet_receiver_t wrap_rx;
+    wrap_rx.init();
     tx.seq = 0xfffffffeu;
     const char *payloads[] = {"wrap-a", "wrap-b", "wrap-c", "wrap-d"};
     for (int i = 0; i < 4; ++i) {
         n = tx.build_frame(payloads[i], (int)std::strlen(payloads[i]) + 1,
                            frame, sizeof(frame));
         assert(n > 0);
-        expect_accept(rx, frame, n, payloads[i]);
+        expect_accept(wrap_rx, frame, n, payloads[i]);
     }
 
     // A packet older than the complete window is rejected rather than
@@ -49,13 +51,14 @@ int main() {
     old_frame[3] = (char)(old_seq >> 8);
     old_frame[4] = (char)old_seq;
     old_frame[5] = 'x';
-    assert(rx.receive(old_frame, 6, frame, sizeof(frame)) == -1);
+    assert(wrap_rx.receive(old_frame, 6, frame, sizeof(frame)) == -1);
 
     // Dynamic redundancy is now driven by protocol-v2 physical-loss feedback.
     tx.update_loss(0.80);
     tx.update_loss(0.80);
     assert(tx.get_redundancy() >= 3);
 
+    wrap_rx.destroy();
     rx.destroy();
     std::printf("small-packet: duplicate + wraparound window OK\n");
     return 0;
