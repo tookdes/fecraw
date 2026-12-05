@@ -614,14 +614,31 @@ static const int AEAD_TAG_LEN   = 16;
 
 #ifdef FECRAW_HAS_OPENSSL
 
-struct aead_ctx_pair_t {
-    EVP_CIPHER_CTX *enc;
-    EVP_CIPHER_CTX *dec;
-    aead_ctx_pair_t() : enc(EVP_CIPHER_CTX_new()), dec(EVP_CIPHER_CTX_new()) {}
-    ~aead_ctx_pair_t() {
-        EVP_CIPHER_CTX_free(enc);
-        EVP_CIPHER_CTX_free(dec);
+struct aead_direction_ctx_t {
+    EVP_CIPHER_CTX *ctx;
+    const EVP_CIPHER *evp;
+    unsigned char key[32];
+    int key_len;
+    bool ready;
+
+    aead_direction_ctx_t()
+        : ctx(EVP_CIPHER_CTX_new()), evp(NULL), key_len(0), ready(false) {
+        memset(key, 0, sizeof(key));
     }
+    ~aead_direction_ctx_t() {
+        EVP_CIPHER_CTX_free(ctx);
+    }
+
+    void invalidate() {
+        ready = false;
+        evp = NULL;
+        key_len = 0;
+    }
+};
+
+struct aead_ctx_pair_t {
+    aead_direction_ctx_t enc;
+    aead_direction_ctx_t dec;
 };
 
 struct aead_nonce_state_t {
@@ -635,6 +652,47 @@ struct aead_nonce_state_t {
 
 static thread_local aead_ctx_pair_t aead_ctx_pair;
 static thread_local aead_nonce_state_t aead_nonce_state;
+
+static int prepare_aead_ctx(aead_direction_ctx_t &state, bool encrypt,
+                            const EVP_CIPHER *evp,
+                            const unsigned char *key, int key_len) {
+    if (state.ctx == NULL || evp == NULL || key == NULL ||
+        key_len <= 0 || key_len > (int)sizeof(state.key))
+        return -1;
+
+    bool same_key = state.ready && state.evp == evp &&
+                    state.key_len == key_len &&
+                    memcmp(state.key, key, (size_t)key_len) == 0;
+    if (same_key) return 0;
+
+    state.invalidate();
+    if (EVP_CIPHER_CTX_reset(state.ctx) != 1) return -1;
+
+    int ok;
+    if (encrypt)
+        ok = EVP_EncryptInit_ex(state.ctx, evp, NULL, NULL, NULL);
+    else
+        ok = EVP_DecryptInit_ex(state.ctx, evp, NULL, NULL, NULL);
+    if (ok != 1) return -1;
+
+    if (EVP_CIPHER_CTX_ctrl(state.ctx, EVP_CTRL_AEAD_SET_IVLEN,
+                            AEAD_NONCE_LEN, NULL) != 1)
+        return -1;
+
+    // Install the key once. Subsequent packets retain the expanded key schedule
+    // and only replace the nonce/IV below.
+    if (encrypt)
+        ok = EVP_EncryptInit_ex(state.ctx, NULL, NULL, key, NULL);
+    else
+        ok = EVP_DecryptInit_ex(state.ctx, NULL, NULL, key, NULL);
+    if (ok != 1) return -1;
+
+    memcpy(state.key, key, (size_t)key_len);
+    state.key_len = key_len;
+    state.evp = evp;
+    state.ready = true;
+    return 0;
+}
 
 static int next_aead_nonce(unsigned char nonce[AEAD_NONCE_LEN]) {
     if (!aead_nonce_state.initialized) {
@@ -663,16 +721,15 @@ static int aead_encrypt_openssl(const char *data, char *output, int &len,
     unsigned char nonce[AEAD_NONCE_LEN];
     if (next_aead_nonce(nonce) != 0) return -1;
 
-    EVP_CIPHER_CTX *ctx = aead_ctx_pair.enc;
-    if (!ctx || EVP_CIPHER_CTX_reset(ctx) != 1) return -1;
-    (void)key_len;
+    aead_direction_ctx_t &state = aead_ctx_pair.enc;
+    if (prepare_aead_ctx(state, true, evp, key, key_len) != 0) return -1;
+    EVP_CIPHER_CTX *ctx = state.ctx;
 
     int ret = -1;
     int outl = 0, final_len = 0;
 
-    if (EVP_EncryptInit_ex(ctx, evp, NULL, NULL, NULL) != 1) goto cleanup;
-    if (EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_IVLEN, AEAD_NONCE_LEN, NULL) != 1) goto cleanup;
-    if (EVP_EncryptInit_ex(ctx, NULL, NULL, key, nonce) != 1) goto cleanup;
+    // Reuse cipher + expanded key; only start a new AEAD message with a fresh IV.
+    if (EVP_EncryptInit_ex(ctx, NULL, NULL, NULL, nonce) != 1) goto cleanup;
     if (EVP_EncryptUpdate(ctx, (unsigned char *)output + AEAD_NONCE_LEN, &outl,
                           (const unsigned char *)data, len) != 1) goto cleanup;
     if (EVP_EncryptFinal_ex(ctx, (unsigned char *)output + AEAD_NONCE_LEN + outl, &final_len) != 1) goto cleanup;
@@ -686,6 +743,7 @@ static int aead_encrypt_openssl(const char *data, char *output, int &len,
     ret = 0;
 
 cleanup:
+    if (ret != 0) state.invalidate();
     return ret;
 }
 
@@ -697,16 +755,14 @@ static int aead_decrypt_openssl(const char *data, char *output, int &len,
     int ciphertext_len = len - AEAD_NONCE_LEN - AEAD_TAG_LEN;
     if (ciphertext_len < 0) return -1;
 
-    EVP_CIPHER_CTX *ctx = aead_ctx_pair.dec;
-    if (!ctx || EVP_CIPHER_CTX_reset(ctx) != 1) return -1;
-    (void)key_len;
+    aead_direction_ctx_t &state = aead_ctx_pair.dec;
+    if (prepare_aead_ctx(state, false, evp, key, key_len) != 0) return -1;
+    EVP_CIPHER_CTX *ctx = state.ctx;
 
     int ret = -1;
     int outl = 0, final_len = 0;
 
-    if (EVP_DecryptInit_ex(ctx, evp, NULL, NULL, NULL) != 1) goto cleanup;
-    if (EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_IVLEN, AEAD_NONCE_LEN, NULL) != 1) goto cleanup;
-    if (EVP_DecryptInit_ex(ctx, NULL, NULL, key, nonce) != 1) goto cleanup;
+    if (EVP_DecryptInit_ex(ctx, NULL, NULL, NULL, nonce) != 1) goto cleanup;
     if (EVP_DecryptUpdate(ctx, (unsigned char *)output, &outl,
                           (const unsigned char *)data + AEAD_NONCE_LEN, ciphertext_len) != 1) goto cleanup;
 
@@ -720,6 +776,10 @@ static int aead_decrypt_openssl(const char *data, char *output, int &len,
     ret = 0;
 
 cleanup:
+    // Authentication failure or any EVP error may leave message-local state in
+    // an implementation-specific condition. Re-expand only after such errors;
+    // the normal successful path keeps the cached key schedule.
+    if (ret != 0) state.invalidate();
     return ret;
 }
 
