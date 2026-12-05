@@ -184,6 +184,7 @@ sudo ip netns exec "$CLIENT_NS" ping -n -c 3 -W 1 -s 900 10.22.22.1 >/dev/null |
     fail "large-packet RS FEC ping failed"
 
 log "restarting client while server remains alive"
+RESTART_START_S="$(date +%s)"
 sudo kill -TERM "$CLIENT_PID"
 for _ in $(seq 1 50); do
     pid_alive "$CLIENT_PID" || break
@@ -231,7 +232,15 @@ sudo ip netns exec "$CLIENT_NS" ping -n -c 3 -W 1 10.22.22.1 >/dev/null ||
 sudo ip netns exec "$CLIENT_NS" ping -n -c 2 -W 1 -s 900 10.22.22.1 >/dev/null ||
     fail "RS FEC traffic did not recover after client restart"
 
-log "client restart reconnected without restarting server"
+RESTART_ELAPSED_S=$(( $(date +%s) - RESTART_START_S ))
+if [ "$RESTART_ELAPSED_S" -gt 20 ]; then
+    fail "client restart took ${RESTART_ELAPSED_S}s (expected <=20s)"
+fi
+if ! grep -q 'peer session reset, bridge generation=' "$SERVER_LOG"; then
+    fail "server did not reset protocol/FEC receive epoch for restarted client"
+fi
+
+log "client restart reconnected in ${RESTART_ELAPSED_S}s without restarting server"
 
 log "sending SIGTERM to both real fecraw PIDs"
 sudo kill -TERM "$CLIENT_PID"
