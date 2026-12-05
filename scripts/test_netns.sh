@@ -10,8 +10,10 @@ SERVER_NS="fecraw-s-$$"
 CLIENT_NS="fecraw-c-$$"
 SERVER_PIDFILE="/tmp/fecraw-server-$$.pid"
 CLIENT_PIDFILE="/tmp/fecraw-client-$$.pid"
-SERVER_LOG="/tmp/fecraw-server-$$.log"
-CLIENT_LOG="/tmp/fecraw-client-$$.log"
+SERVER_LOG="/tmp/fecraw-server-$.log"
+CLIENT_LOG="/tmp/fecraw-client-$.log"
+SERVER_IF="fs$"
+CLIENT_IF="fc$"
 SERVER_WRAPPER=""
 CLIENT_WRAPPER=""
 
@@ -73,15 +75,15 @@ command -v ping >/dev/null || fail "ping is required"
 log "creating isolated veth topology"
 sudo ip netns add "$SERVER_NS"
 sudo ip netns add "$CLIENT_NS"
-sudo ip link add fecraw-vs-$$ type veth peer name fecraw-vc-$$
-sudo ip link set fecraw-vs-$$ netns "$SERVER_NS"
-sudo ip link set fecraw-vc-$$ netns "$CLIENT_NS"
+sudo ip link add $SERVER_IF type veth peer name $CLIENT_IF
+sudo ip link set $SERVER_IF netns "$SERVER_NS"
+sudo ip link set $CLIENT_IF netns "$CLIENT_NS"
 sudo ip -n "$SERVER_NS" link set lo up
 sudo ip -n "$CLIENT_NS" link set lo up
-sudo ip -n "$SERVER_NS" addr add 10.250.0.1/24 dev fecraw-vs-$$
-sudo ip -n "$CLIENT_NS" addr add 10.250.0.2/24 dev fecraw-vc-$$
-sudo ip -n "$SERVER_NS" link set fecraw-vs-$$ up
-sudo ip -n "$CLIENT_NS" link set fecraw-vc-$$ up
+sudo ip -n "$SERVER_NS" addr add 10.250.0.1/24 dev $SERVER_IF
+sudo ip -n "$CLIENT_NS" addr add 10.250.0.2/24 dev $CLIENT_IF
+sudo ip -n "$SERVER_NS" link set $SERVER_IF up
+sudo ip -n "$CLIENT_NS" link set $CLIENT_IF up
 
 start_in_ns() {
     local ns="$1" pidfile="$2" logfile="$3"
