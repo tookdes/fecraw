@@ -45,6 +45,28 @@ jobs:
             THIRD_PARTY_NOTICES.md
             third_party/NRUP-LICENSE
 
+  integration-netns:
+    needs: build-x86_64
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install network namespace dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y iproute2 iptables iputils-ping
+
+      - name: Download x86_64 build
+        uses: actions/download-artifact@v4
+        with:
+          name: fecraw-x86_64
+          path: .
+
+      - name: Privileged network-namespace E2E
+        run: |
+          chmod +x fecraw scripts/test_netns.sh
+          sudo bash scripts/test_netns.sh
+
   build-arm64:
     runs-on: ubuntu-latest
     steps:
@@ -80,7 +102,7 @@ jobs:
             third_party/NRUP-LICENSE
 
   release:
-    needs: [build-x86_64, build-arm64]
+    needs: [build-x86_64, build-arm64, integration-netns]
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/')
     permissions:
