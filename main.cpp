@@ -129,10 +129,13 @@ static void apply_fec_globals(fecraw_config_t &cfg) {
     keep_reconnect = cfg.keep_reconnect;
 
     strncpy(sub_net, cfg.subnet, sizeof(sub_net) - 1);
+    sub_net[sizeof(sub_net) - 1] = '\0';
     sub_net_uint32 = inet_addr(sub_net);
 
-    if (strlen(cfg.tun_dev) > 0)
+    if (strlen(cfg.tun_dev) > 0) {
         strncpy(tun_dev, cfg.tun_dev, sizeof(tun_dev) - 1);
+        tun_dev[sizeof(tun_dev) - 1] = '\0';
+    }
 
     tun_mtu = cfg.tun_mtu;
     mssfix = cfg.mssfix;
