@@ -41,6 +41,9 @@ jobs:
             scripts/install.sh
             scripts/fecraw-tui
             systemd/fecraw.service
+            LICENSE
+            THIRD_PARTY_NOTICES.md
+            third_party/NRUP-LICENSE
 
   build-arm64:
     runs-on: ubuntu-latest
@@ -72,6 +75,9 @@ jobs:
             scripts/install.sh
             scripts/fecraw-tui
             systemd/fecraw.service
+            LICENSE
+            THIRD_PARTY_NOTICES.md
+            third_party/NRUP-LICENSE
 
   release:
     needs: [build-x86_64, build-arm64]
@@ -93,6 +99,9 @@ jobs:
             mkdir -p "release/$arch"
             cp "$d/fecraw" "$d/build/libudp2raw_raw.so" "release/$arch/"
             cp "$d/scripts/install.sh" "$d/scripts/fecraw-tui" "$d/systemd/fecraw.service" "release/$arch/"
+            cp "$d/LICENSE" "$d/THIRD_PARTY_NOTICES.md" "release/$arch/"
+            mkdir -p "release/$arch/third_party"
+            cp "$d/third_party/NRUP-LICENSE" "release/$arch/third_party/"
             chmod +x "release/$arch/install.sh" "release/$arch/fecraw-tui"
             tar -czf "release/fecraw-${arch}.tar.gz" -C "release/$arch" .
           done

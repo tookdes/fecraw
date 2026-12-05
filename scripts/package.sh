@@ -31,6 +31,11 @@ if [ "$1" = "--source" ]; then
     done
     cp -r "$PROJECT_DIR/scripts"  "$PKG_DIR/scripts"
     cp -r "$PROJECT_DIR/systemd"  "$PKG_DIR/systemd"
+    [ -f "$PROJECT_DIR/LICENSE" ] && cp "$PROJECT_DIR/LICENSE" "$PKG_DIR/LICENSE"
+    [ -f "$PROJECT_DIR/THIRD_PARTY_NOTICES.md" ] && cp "$PROJECT_DIR/THIRD_PARTY_NOTICES.md" "$PKG_DIR/THIRD_PARTY_NOTICES.md"
+    if [ -d "$PROJECT_DIR/third_party" ]; then
+        cp -r "$PROJECT_DIR/third_party" "$PKG_DIR/third_party"
+    fi
 
     # ref 依赖项目
     cp -r "$PROJECT_DIR/ref" "$PKG_DIR/ref"
@@ -94,6 +99,11 @@ cp "$PROJECT_DIR/fecraw"                    "$PKG_DIR/fecraw"
 cp "$PROJECT_DIR/build/libudp2raw_raw.so"  "$PKG_DIR/libudp2raw_raw.so"
 cp "$PROJECT_DIR/scripts/fecraw-tui"       "$PKG_DIR/fecraw-tui"
 cp "$PROJECT_DIR/systemd/fecraw.service"   "$PKG_DIR/fecraw.service"
+[ -f "$PROJECT_DIR/LICENSE" ] && cp "$PROJECT_DIR/LICENSE" "$PKG_DIR/LICENSE"
+[ -f "$PROJECT_DIR/THIRD_PARTY_NOTICES.md" ] && cp "$PROJECT_DIR/THIRD_PARTY_NOTICES.md" "$PKG_DIR/THIRD_PARTY_NOTICES.md"
+if [ -d "$PROJECT_DIR/third_party" ]; then
+    cp -r "$PROJECT_DIR/third_party" "$PKG_DIR/third_party"
+fi
 
 chmod 755 "$PKG_DIR/fecraw"
 chmod 755 "$PKG_DIR/libudp2raw_raw.so"
@@ -196,6 +206,9 @@ fecraw ${VERSION} - linux/${ARCH}
   fecraw-tui           交互式 TUI 配置工具
   fecraw.service       systemd 服务文件
   install.sh           安装脚本
+  LICENSE              fecraw / adapted-work license
+  THIRD_PARTY_NOTICES.md 第三方来源与许可证说明
+  third_party/         第三方许可证副本
 EOF
 
 # ── 打包 ────────────────────────────────────────────────────
