@@ -18,11 +18,30 @@ info() { echo -e "${YELLOW}[TEST]${NC} $*"; }
 FECRAW="./fecraw"
 [ -x "$FECRAW" ] || { echo "ERROR: $FECRAW not found. Run 'make' first."; exit 1; }
 
+info "Shell script syntax"
+for script in scripts/install.sh scripts/fecraw-tui scripts/package.sh; do
+    if bash -n "$script"; then
+        pass "$script syntax"
+    else
+        fail "$script syntax"
+    fi
+done
+
+# ---- Test 0: real C++ unit tests ----
+info "0. 运行数据面单元测试"
+if make test >/tmp/fecraw_make_test_$.log 2>&1; then
+    pass "telemetry / RLNC / small-packet unit tests"
+else
+    cat /tmp/fecraw_make_test_$.log
+    fail "make test failed"
+fi
+rm -f /tmp/fecraw_make_test_$.log
+
 # ---- Test 1: binary runs and shows help ----
 info "1. 帮助文本包含新特性选项"
 HELP_TEXT=$($FECRAW --help 2>&1 || true)
 
-for keyword in "adaptive-fec" "aes256gcm" "chacha20poly1305" "enable-pacing" "small-pkt" "max-bandwidth"; do
+for keyword in "adaptive-fec" "aes256gcm" "chacha20poly1305" "enable-pacing" "small-pkt" "max-bandwidth" "no-auto-rule" "disable-bpf"; do
     if echo "$HELP_TEXT" | grep -q "$keyword"; then
         pass "help 包含 --$keyword"
     else
@@ -57,6 +76,19 @@ else
 fi
 
 rm -f "$TMPCONF_C"
+
+# ---- Test 3b: invalid enum values fail instead of silently falling back ----
+info "3b. CLI 严格校验错误枚举"
+if $FECRAW -c --cipher definitely-invalid --help >/dev/null 2>&1; then
+    fail "非法 cipher 被静默接受"
+else
+    pass "非法 cipher 被拒绝"
+fi
+if $FECRAW -c --raw-mode definitely-invalid --help >/dev/null 2>&1; then
+    fail "非法 raw-mode 被静默接受"
+else
+    pass "非法 raw-mode 被拒绝"
+fi
 
 # ---- Test 4: shared library links OpenSSL ----
 info "4. 共享库链接 OpenSSL"
@@ -137,14 +169,16 @@ if [ -f "scripts/package.sh" ]; then
     if bash scripts/package.sh --source 2>/dev/null; then
         SRC_PKG=$(ls -t fecraw-src-*.tar.gz 2>/dev/null | head -1)
         if [ -n "$SRC_PKG" ]; then
+            TAR_LIST="/tmp/fecraw_tar_list_$.txt"
+            tar tzf "$SRC_PKG" > "$TAR_LIST"
             for check_path in "ref/udp2raw" "makefile" "adaptive_fec.h" "pacing.h" "small_packet.h"; do
-                if tar tzf "$SRC_PKG" | grep -q "$check_path"; then
+                if grep -q "$check_path" "$TAR_LIST"; then
                     pass "源码包包含 $check_path"
                 else
                     fail "源码包缺少 $check_path"
                 fi
             done
-            rm -f "$SRC_PKG"
+            rm -f "$TAR_LIST" "$SRC_PKG"
         else
             fail "源码包 tar.gz 未生成"
         fi

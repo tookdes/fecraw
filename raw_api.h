@@ -46,9 +46,15 @@ RAW_API void raw_api_init(const struct raw_api_config_t *cfg);
 
 RAW_API void raw_api_setup(void);
 
+/* Idempotent process-level cleanup for rules owned by the raw transport. */
+RAW_API void raw_api_cleanup(void);
+
 RAW_API int raw_api_client_loop(int bridge_fd);
 
 RAW_API int raw_api_server_loop(int bridge_fd);
+
+/* Monotonic generation of authenticated bridge sessions on the raw server. */
+RAW_API unsigned long long raw_api_bridge_generation(void);
 
 RAW_API unsigned int raw_api_get_true_random_nz(void);
 

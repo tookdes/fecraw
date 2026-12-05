@@ -23,6 +23,9 @@ extern int disable_replay_filter;
 extern int random_drop;
 extern int disable_obscure;
 extern int disable_xor;
+// Keep dest.cook enabled for fecraw telemetry/pacing while allowing the AEAD
+// raw transport to skip the redundant UDPspeeder CRC/obscure/XOR layer.
+extern int fecraw_disable_inner_cook;
 
 int my_send(const dest_t &dest, char *data, int len);
 

@@ -15,12 +15,59 @@
 #include "lib/md5.h"
 #include "encrypt.h"
 #include "fd_manager.h"
+#include <atomic>
 
 extern int bridge_mode;
-static fd64_t g_bridge_fd64 = 0;
+fd64_t g_bridge_fd64 = 0;
+std::atomic<unsigned long long> g_bridge_generation(0);
 static conn_info_t *g_bridge_conn = NULL;
 static u32_t g_bridge_conv = 0;
 static int g_bridge_conv_valid = 0;
+
+void server_bridge_on_conn_erased(conn_info_t *conn) {
+    if (!bridge_mode || conn == NULL) return;
+    if (g_bridge_conn == conn) {
+        g_bridge_conn = NULL;
+        g_bridge_conv_valid = 0;
+        if (g_bridge_fd64 != 0 && fd_manager.exist(g_bridge_fd64) &&
+            fd_manager.exist_info(g_bridge_fd64) &&
+            fd_manager.get_info(g_bridge_fd64).p_conn_info == conn) {
+            fd_manager.get_info(g_bridge_fd64).p_conn_info = NULL;
+        }
+    }
+}
+
+static void server_bridge_retire_conn(conn_info_t *conn) {
+    if (!bridge_mode || conn == NULL ||
+        conn->state.server_current_state != server_ready)
+        return;
+
+    if (conn->oppsite_const_id != 0) {
+        auto it = conn_manager.const_id_mp.find(conn->oppsite_const_id);
+        if (it != conn_manager.const_id_mp.end() && it->second == conn)
+            conn_manager.const_id_mp.erase(it);
+    }
+
+    if (conn->timer_fd64 != 0 && fd_manager.exist(conn->timer_fd64))
+        fd_manager.fd64_close(conn->timer_fd64);
+    conn->timer_fd64 = 0;
+
+    if (conn_manager.ready_num > 0)
+        --conn_manager.ready_num;
+
+    server_bridge_on_conn_erased(conn);
+
+    if (conn->blob != NULL) {
+        delete conn->blob;
+        conn->blob = NULL;
+    }
+
+    // Leave the map entry as an idle tombstone. clear_inactive0() will remove
+    // it on the next GC pass, while packets from the retired raw 4-tuple are
+    // discarded immediately instead of reaching the shared bridge.
+    conn->re_init();
+    conn->last_state_time = 0;
+}
 
 int server_on_timer_multi(conn_info_t &conn_info)  // for server. called when a timer is ready in epoll.for server,there will be one timer for every connection
 // there is also a global timer for server,but its not handled here
@@ -41,7 +88,10 @@ int server_on_timer_multi(conn_info_t &conn_info)  // for server. called when a 
     assert(conn_info.state.server_current_state == server_ready);
 
     if (conn_info.state.server_current_state == server_ready) {
-        conn_info.blob->conv_manager.s.clear_inactive(ip_port);
+        // The bridge fd is process-wide, not a per-conversation UDP socket.
+        // Keep its single conv mapping alive for the lifetime of the raw session.
+        if (!bridge_mode)
+            conn_info.blob->conv_manager.s.clear_inactive(ip_port);
         /*
         if( get_current_time()-conn_info.last_hb_recv_time>heartbeat_timeout )
         {
@@ -193,6 +243,28 @@ int server_on_raw_recv_pre_ready(conn_info_t &conn_info, char *ip_port, u32_t tm
             return 0;
         }
 
+        if (bridge_mode && g_bridge_conn != NULL && g_bridge_conn != &conn_info &&
+            g_bridge_conn->state.server_current_state == server_ready) {
+            u64_t silent_ms = get_current_time() - g_bridge_conn->last_hb_recv_time;
+            if (silent_ms > bridge_conn_timeout) {
+                mylog(log_warn,
+                      "[%s]bridge peer silent for %llums; replacing stale session\n",
+                      ip_port, (unsigned long long)silent_ms);
+                server_bridge_retire_conn(g_bridge_conn);
+            } else {
+                mylog(log_warn,
+                      "[%s]bridge mode is single-client; active peer seen %llums ago, rejecting additional client\n",
+                      ip_port, (unsigned long long)silent_ms);
+                conn_info.state.server_current_state = server_idle;
+                conn_info.oppsite_const_id = 0;
+                // Do not pin this rejected handshake for server_handshake_timeout:
+                // let the 1s connection GC remove it so the restarting client can
+                // retry as soon as the old heartbeat horizon expires.
+                conn_info.last_state_time = 0;
+                return 0;
+            }
+        }
+
         conn_info.prepare();
         conn_info.state.server_current_state = server_ready;
         conn_info.oppsite_const_id = tmp_oppsite_const_id;
@@ -228,7 +300,11 @@ int server_on_raw_recv_pre_ready(conn_info_t &conn_info, char *ip_port, u32_t tm
             g_bridge_conn = &conn_info;
             fd_manager.get_info(g_bridge_fd64).p_conn_info = &conn_info;
             g_bridge_conv_valid = 0;
-            mylog(log_info, "[%s]bridge: conn associated with bridge fd\n", ip_port);
+            unsigned long long generation =
+                g_bridge_generation.fetch_add(1, std::memory_order_release) + 1;
+            mylog(log_info,
+                  "[%s]bridge: conn associated with bridge fd, generation=%llu\n",
+                  ip_port, generation);
         }
 
     } else {

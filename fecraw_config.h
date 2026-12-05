@@ -10,6 +10,19 @@
 #include <cstdio>
 #include <cctype>
 
+enum fecraw_codec_t {
+    FECRAW_CODEC_RS = 0,
+    FECRAW_CODEC_RLNC = 1,
+    FECRAW_CODEC_AUTO = 2
+};
+
+static inline const char *fecraw_codec_name(int codec) {
+    if (codec == FECRAW_CODEC_RS) return "rs";
+    if (codec == FECRAW_CODEC_RLNC) return "rlnc";
+    if (codec == FECRAW_CODEC_AUTO) return "auto";
+    return "unknown";
+}
+
 struct fecraw_config_t {
     // general
     int is_server;          // 0=client 1=server
@@ -33,12 +46,14 @@ struct fecraw_config_t {
     int manual_set_tun;
 
     // fec
-    int fec_mode;           // 0=blob, 1=per-packet
-    char fec_str[64];       // e.g. "20:10"
+    int fec_mode;           // UDPspeeder RS mode: 0=blob, 1=per-packet
+    char fec_str[64];       // base redundancy, e.g. "20:10"
     int fec_timeout;        // ms
     int fec_mtu;
     int disable_fec;
-    int fec_adaptive;       // 1=enable adaptive FEC ratio
+    int fec_adaptive;       // 1=enable erasure-aware redundancy planner
+    int fec_codec;          // fecraw_codec_t: rs / rlnc / auto
+    int rlnc_window;        // source symbols retained by sliding-window RLNC
     int small_packet_threshold; // bytes; packets below bypass FEC (0=disabled)
     int small_packet_redundancy; // base redundancy for small packets
 
@@ -52,7 +67,7 @@ struct fecraw_config_t {
     int socket_buf_size;
     int hb_mode;
     int hb_len;
-    int enable_pacing;      // 1=enable BBR pacing
+    int enable_pacing;      // 1=enable erasure-aware pacing
     long long max_bandwidth; // bytes/s hard cap (0=unlimited)
 
     fecraw_config_t() {
@@ -63,8 +78,9 @@ struct fecraw_config_t {
         strcpy(remote_addr, "");
         remote_port = 4096;
         raw_mode = 0;
-        cipher_mode = 1;
-        auth_mode = 0;
+        // Match --help and generated configs: authenticated AEAD by default.
+        cipher_mode = 4; // aes256gcm
+        auth_mode = 4;   // none; AEAD provides authentication
 
         strcpy(subnet, "10.22.22.0");
         strcpy(tun_dev, "");
@@ -79,6 +95,8 @@ struct fecraw_config_t {
         fec_mtu = 1250;
         disable_fec = 0;
         fec_adaptive = 0;
+        fec_codec = FECRAW_CODEC_RS;
+        rlnc_window = 64;
         small_packet_threshold = 0;
         small_packet_redundancy = 2;
 
@@ -133,9 +151,8 @@ static inline std::string strip_inline_comment(const std::string &s) {
 }
 
 static inline std::string to_lower_ascii(std::string s) {
-    for (size_t i = 0; i < s.size(); ++i) {
+    for (size_t i = 0; i < s.size(); ++i)
         s[i] = (char)std::tolower((unsigned char)s[i]);
-    }
     return s;
 }
 
@@ -149,6 +166,26 @@ static inline int parse_bool_like(const std::string &raw, int &out) {
         out = 0;
         return 0;
     }
+    return -1;
+}
+
+static inline int parse_fec_codec(const std::string &raw, int &out) {
+    std::string v = to_lower_ascii(trim_ws(raw));
+    if (v == "rs") out = FECRAW_CODEC_RS;
+    else if (v == "rlnc" || v == "window-rlnc" || v == "window_rlnc") out = FECRAW_CODEC_RLNC;
+    else if (v == "auto") out = FECRAW_CODEC_AUTO;
+    else return -1;
+    return 0;
+}
+
+static inline void copy_cfg_string(char *dst, size_t cap, const std::string &src) {
+    if (cap == 0) return;
+    snprintf(dst, cap, "%s", src.c_str());
+}
+
+static inline int parse_cfg_bool(const std::string &val, const char *name, int &out) {
+    if (parse_bool_like(val, out) == 0) return 0;
+    fprintf(stderr, "Invalid boolean for %s: %s\n", name, val.c_str());
     return -1;
 }
 
@@ -184,20 +221,20 @@ static int parse_toml_config(const char *path, fecraw_config_t &cfg) {
                     return -1;
                 }
             }
-            else if (key == "key") strncpy(cfg.key, val.c_str(), sizeof(cfg.key) - 1);
+            else if (key == "key") copy_cfg_string(cfg.key, sizeof(cfg.key), val);
         }
         else if (section == "network") {
             if (key == "listen") {
                 size_t colon = val.rfind(':');
                 if (colon != std::string::npos) {
-                    strncpy(cfg.listen_addr, val.substr(0, colon).c_str(), sizeof(cfg.listen_addr) - 1);
+                    copy_cfg_string(cfg.listen_addr, sizeof(cfg.listen_addr), val.substr(0, colon));
                     cfg.listen_port = atoi(val.substr(colon + 1).c_str());
                 }
             }
             else if (key == "remote") {
                 size_t colon = val.rfind(':');
                 if (colon != std::string::npos) {
-                    strncpy(cfg.remote_addr, val.substr(0, colon).c_str(), sizeof(cfg.remote_addr) - 1);
+                    copy_cfg_string(cfg.remote_addr, sizeof(cfg.remote_addr), val.substr(0, colon));
                     cfg.remote_port = atoi(val.substr(colon + 1).c_str());
                 }
             }
@@ -205,6 +242,10 @@ static int parse_toml_config(const char *path, fecraw_config_t &cfg) {
                 if (val == "faketcp") cfg.raw_mode = 0;
                 else if (val == "udp") cfg.raw_mode = 1;
                 else if (val == "icmp") cfg.raw_mode = 2;
+                else {
+                    fprintf(stderr, "Invalid raw_mode: %s (expected faketcp/udp/icmp)\n", val.c_str());
+                    return -1;
+                }
             }
             else if (key == "cipher") {
                 if (val == "aes128cfb") cfg.cipher_mode = 0;
@@ -214,6 +255,10 @@ static int parse_toml_config(const char *path, fecraw_config_t &cfg) {
                 else if (val == "aes256gcm") cfg.cipher_mode = 4;
                 else if (val == "chacha20poly1305") cfg.cipher_mode = 5;
                 else if (val == "auto") cfg.cipher_mode = 6;
+                else {
+                    fprintf(stderr, "Invalid cipher: %s\n", val.c_str());
+                    return -1;
+                }
             }
             else if (key == "auth") {
                 if (val == "hmac_sha1") cfg.auth_mode = 0;
@@ -221,21 +266,41 @@ static int parse_toml_config(const char *path, fecraw_config_t &cfg) {
                 else if (val == "crc32") cfg.auth_mode = 2;
                 else if (val == "simple") cfg.auth_mode = 3;
                 else if (val == "none") cfg.auth_mode = 4;
+                else {
+                    fprintf(stderr, "Invalid auth mode: %s\n", val.c_str());
+                    return -1;
+                }
             }
         }
         else if (section == "vpn") {
-            if (key == "subnet") strncpy(cfg.subnet, val.c_str(), sizeof(cfg.subnet) - 1);
-            else if (key == "tun_dev") strncpy(cfg.tun_dev, val.c_str(), sizeof(cfg.tun_dev) - 1);
+            if (key == "subnet") copy_cfg_string(cfg.subnet, sizeof(cfg.subnet), val);
+            else if (key == "tun_dev") copy_cfg_string(cfg.tun_dev, sizeof(cfg.tun_dev), val);
             else if (key == "tun_mtu") cfg.tun_mtu = atoi(val.c_str());
+            else if (key == "mssfix") cfg.mssfix = atoi(val.c_str());
+            else if (key == "persist_tun") {
+                if (parse_cfg_bool(val, "vpn.persist_tun", cfg.persist_tun) != 0) return -1;
+            }
+            else if (key == "manual_set_tun") {
+                if (parse_cfg_bool(val, "vpn.manual_set_tun", cfg.manual_set_tun) != 0) return -1;
+            }
         }
         else if (section == "fec") {
             if (key == "mode") cfg.fec_mode = atoi(val.c_str());
-            else if (key == "fec") strncpy(cfg.fec_str, val.c_str(), sizeof(cfg.fec_str) - 1);
+            else if (key == "fec") copy_cfg_string(cfg.fec_str, sizeof(cfg.fec_str), val);
             else if (key == "timeout") cfg.fec_timeout = atoi(val.c_str());
             else if (key == "mtu") cfg.fec_mtu = atoi(val.c_str());
+            else if (key == "codec") {
+                if (parse_fec_codec(val, cfg.fec_codec) != 0) {
+                    fprintf(stderr, "Invalid FEC codec: %s (expected rs/rlnc/auto)\n", val.c_str());
+                    return -1;
+                }
+            }
+            else if (key == "rlnc_window") cfg.rlnc_window = atoi(val.c_str());
             else if (key == "adaptive") {
-                int b = 0;
-                if (parse_bool_like(val, b) == 0) cfg.fec_adaptive = b;
+                if (parse_cfg_bool(val, "fec.adaptive", cfg.fec_adaptive) != 0) return -1;
+            }
+            else if (key == "disable_fec") {
+                if (parse_cfg_bool(val, "fec.disable_fec", cfg.disable_fec) != 0) return -1;
             }
             else if (key == "small_packet_threshold") cfg.small_packet_threshold = atoi(val.c_str());
             else if (key == "small_packet_redundancy") cfg.small_packet_redundancy = atoi(val.c_str());
@@ -243,23 +308,30 @@ static int parse_toml_config(const char *path, fecraw_config_t &cfg) {
         else if (section == "advanced") {
             if (key == "seq_mode") cfg.seq_mode = atoi(val.c_str());
             else if (key == "auto_iptables") {
-                int b = 0;
-                if (parse_bool_like(val, b) == 0) cfg.auto_iptables = b;
-                else cfg.auto_iptables = atoi(val.c_str()) != 0;
+                if (parse_cfg_bool(val, "advanced.auto_iptables", cfg.auto_iptables) != 0) return -1;
             }
             else if (key == "keep_reconnect") {
-                int b = 0;
-                if (parse_bool_like(val, b) == 0) cfg.keep_reconnect = b;
-                else cfg.keep_reconnect = atoi(val.c_str()) != 0;
+                if (parse_cfg_bool(val, "advanced.keep_reconnect", cfg.keep_reconnect) != 0) return -1;
             }
             else if (key == "log_level") cfg.log_level = atoi(val.c_str());
+            else if (key == "disable_anti_replay") {
+                if (parse_cfg_bool(val, "advanced.disable_anti_replay", cfg.disable_anti_replay) != 0) return -1;
+            }
+            else if (key == "disable_bpf") {
+                if (parse_cfg_bool(val, "advanced.disable_bpf", cfg.disable_bpf) != 0) return -1;
+            }
+            else if (key == "socket_buf_size") cfg.socket_buf_size = atoi(val.c_str());
+            else if (key == "hb_mode") cfg.hb_mode = atoi(val.c_str());
+            else if (key == "hb_len") cfg.hb_len = atoi(val.c_str());
             else if (key == "enable_pacing") {
-                int b = 0;
-                if (parse_bool_like(val, b) == 0) cfg.enable_pacing = b;
+                if (parse_cfg_bool(val, "advanced.enable_pacing", cfg.enable_pacing) != 0) return -1;
             }
             else if (key == "max_bandwidth") cfg.max_bandwidth = atoll(val.c_str());
         }
     }
+
+    if (cfg.rlnc_window < 4) cfg.rlnc_window = 4;
+    if (cfg.rlnc_window > 256) cfg.rlnc_window = 256;
     return 0;
 }
 
@@ -272,7 +344,6 @@ static void generate_default_config(const char *path, int is_server) {
     fprintf(f, "[network]\n");
     if (is_server) {
         fprintf(f, "listen = \"0.0.0.0:4096\"\n");
-        fprintf(f, "remote = \"127.0.0.1:7777\"\n");
     } else {
         fprintf(f, "listen = \"0.0.0.0:3333\"\n");
         fprintf(f, "remote = \"YOUR_SERVER_IP:4096\"\n");
@@ -283,13 +354,19 @@ static void generate_default_config(const char *path, int is_server) {
     fprintf(f, "[vpn]\n");
     fprintf(f, "subnet = \"10.22.22.0\"\n");
     fprintf(f, "tun_dev = \"tun0\"\n");
-    fprintf(f, "tun_mtu = 1380\n\n");
+    fprintf(f, "tun_mtu = 1380\n");
+    fprintf(f, "mssfix = 1300\n");
+    fprintf(f, "persist_tun = false\n");
+    fprintf(f, "manual_set_tun = false\n\n");
     fprintf(f, "[fec]\n");
+    fprintf(f, "codec = \"rs\"                # rs, rlnc, auto\n");
     fprintf(f, "mode = 0\n");
-    fprintf(f, "fec = \"20:10\"\n");
+    fprintf(f, "fec = \"20:10\"               # base data:repair ratio for both codecs\n");
     fprintf(f, "timeout = 8\n");
     fprintf(f, "mtu = 1250\n");
-    fprintf(f, "adaptive = false             # auto-adjust FEC ratio based on loss\n");
+    fprintf(f, "rlnc_window = 64              # 4..256 source symbols\n");
+    fprintf(f, "adaptive = false             # Queqiao-style erasure-aware redundancy\n");
+    fprintf(f, "disable_fec = false\n");
     fprintf(f, "small_packet_threshold = 0   # bytes; 0=disabled, 256=recommended for SSH/gaming\n");
     fprintf(f, "small_packet_redundancy = 2  # base redundancy for small packets\n\n");
     fprintf(f, "[advanced]\n");
@@ -297,8 +374,13 @@ static void generate_default_config(const char *path, int is_server) {
     fprintf(f, "auto_iptables = true\n");
     fprintf(f, "keep_reconnect = true\n");
     fprintf(f, "log_level = 4\n");
-    fprintf(f, "enable_pacing = false        # BBR-lite traffic shaping\n");
-    fprintf(f, "max_bandwidth = 0            # bytes/s hard cap, 0=unlimited\n");
+    fprintf(f, "disable_anti_replay = false\n");
+    fprintf(f, "disable_bpf = false\n");
+    fprintf(f, "socket_buf_size = 1024       # KiB\n");
+    fprintf(f, "hb_mode = 1\n");
+    fprintf(f, "hb_len = 1200\n");
+    fprintf(f, "enable_pacing = false        # erasure-aware BBR-lite traffic shaping\n");
+    fprintf(f, "max_bandwidth = 0            # bytes/s hard cap after pacing bootstrap\n");
     fclose(f);
 }
 

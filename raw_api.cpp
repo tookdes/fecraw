@@ -6,9 +6,9 @@
  * functions so that fecraw (compiled with UDPspeeder headers) can call
  * into udp2raw without any symbol conflicts.
  *
- * After compilation, this .o is combined with all other udp2raw .o files
- * via `ld -r`, and then `objcopy` localizes everything except the
- * raw_api_* symbols.
+ * udp2raw is built into libudp2raw_raw.so with hidden visibility. Only the
+ * raw_api_* C ABI is exported, so duplicate UDPspeeder/udp2raw globals stay
+ * isolated by the shared-library boundary.
  */
 
 #include "common.h"
@@ -19,6 +19,7 @@
 #include "fd_manager.h"
 
 #include "raw_api.h"
+#include <atomic>
 
 extern int client_event_loop();
 extern int server_event_loop();
@@ -26,6 +27,10 @@ extern int seq_mode;
 extern int disable_bpf_filter;
 extern int use_tcp_dummy_socket;
 extern int bridge_mode;
+extern int about_to_exit;
+extern std::atomic<unsigned long long> g_bridge_generation;
+
+static int raw_cleanup_done = 0;
 
 extern "C" {
 
@@ -53,13 +58,16 @@ void raw_api_init(const raw_api_config_t *cfg) {
     seq_mode = cfg->seq_mode;
     auto_add_iptables_rule = cfg->auto_iptables;
     disable_anti_replay = cfg->disable_anti_replay;
+    disable_bpf_filter = cfg->disable_bpf_filter;
     hb_mode = cfg->hb_mode;
     hb_len = cfg->hb_len;
     socket_buf_size = cfg->socket_buf_size;
     log_level = cfg->log_level;
 
-    if (cfg->key[0] != '\0')
+    if (cfg->key[0] != '\0') {
         strncpy(key_string, cfg->key, sizeof(key_string) - 1);
+        key_string[sizeof(key_string) - 1] = '\0';
+    }
 
     if (cfg->local_addr[0] != '\0')
         local_addr.from_str((char *)cfg->local_addr);
@@ -77,9 +85,19 @@ void raw_api_init(const raw_api_config_t *cfg) {
 }
 
 void raw_api_setup(void) {
+    raw_cleanup_done = 0;
     my_init_keys(key_string, program_mode == client_mode ? 1 : 0);
     iptables_rule();
     init_raw_socket();
+}
+
+void raw_api_cleanup(void) {
+    if (raw_cleanup_done) return;
+    raw_cleanup_done = 1;
+    about_to_exit = 1;
+#ifdef UDP2RAW_LINUX
+    clear_iptables_rule();
+#endif
 }
 
 int raw_api_client_loop(int bridge_fd) {
@@ -92,6 +110,10 @@ int raw_api_server_loop(int bridge_fd) {
     bridge_mode = 1;
     udp_fd = bridge_fd;
     return server_event_loop();
+}
+
+unsigned long long raw_api_bridge_generation(void) {
+    return g_bridge_generation.load(std::memory_order_acquire);
 }
 
 unsigned int raw_api_get_true_random_nz(void) {

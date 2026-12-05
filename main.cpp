@@ -9,8 +9,8 @@
  *   Thread 2: socketpair -> AES encrypt -> fakeTCP wrap -> raw socket -> network
  *   (and reverse for incoming)
  *
- * Symbol isolation: udp2raw is compiled separately, all its symbols
- * are localized via objcopy, and accessed only through raw_api.h.
+ * Symbol isolation: udp2raw is compiled as libudp2raw_raw.so with hidden
+ * visibility and accessed only through the exported raw_api.h C ABI.
  */
 
 #include "common.h"
@@ -25,6 +25,11 @@
 #include <getopt.h>
 #include <signal.h>
 
+#if defined(__aarch64__) && defined(__linux__)
+#include <sys/auxv.h>
+#include <asm/hwcap.h>
+#endif
+
 #ifdef __x86_64__
 #include <cpuid.h>
 static int detect_aesni() {
@@ -32,8 +37,16 @@ static int detect_aesni() {
     __cpuid(1, eax, ebx, ecx, edx);
     return (ecx >> 25) & 1;
 }
+#elif defined(__aarch64__) && defined(__linux__)
+static int detect_aesni() {
+#ifdef HWCAP_AES
+    return (getauxval(AT_HWCAP) & HWCAP_AES) != 0;
+#else
+    return 0;
+#endif
+}
 #elif defined(__aarch64__)
-static int detect_aesni() { return 1; }
+static int detect_aesni() { return 0; }
 #else
 static int detect_aesni() { return 0; }
 #endif
@@ -76,14 +89,25 @@ static void print_usage() {
     printf("  --subnet <ip>             VPN subnet, default: 10.22.22.0\n");
     printf("  --tun-dev <name>          TUN device name\n");
     printf("  --tun-mtu <n>             TUN MTU, default: 1380\n");
-    printf("  --fec <x:y>              FEC ratio, default: 20:10\n");
-    printf("  --fec-timeout <ms>        FEC timeout, default: 8\n");
+    printf("  --fec <x:y>               Base data:repair ratio, default: 20:10\n");
+    printf("  --fec-codec <mode>        rs(default), rlnc, auto\n");
+    printf("  --rlnc-window <n>         RLNC source window 4..256, default: 64\n");
+    printf("  --fec-timeout <ms>        RS FEC timeout, default: 8\n");
     printf("  --seq-mode <n>            TCP seq mode 0-4, default: 3\n");
-    printf("  --auto-rule               Auto add iptables rules\n");
+    printf("  --auto-rule / --no-auto-rule           Enable/disable automatic iptables rules\n");
+    printf("  --keep-reconnect / --no-keep-reconnect Enable/disable reconnect loop\n");
+    printf("  --disable-bpf             Disable udp2raw BPF filter\n");
+    printf("  --disable-anti-replay     Disable udp2raw anti-replay window\n");
+    printf("  --persist-tun             Keep TUN device persistent\n");
+    printf("  --manual-set-tun          Do not configure TUN addresses automatically\n");
+    printf("  --mssfix <n>              TCP MSS clamp\n");
+    printf("  --socket-buf-size <KiB>   Raw socket buffer size\n");
+    printf("  --hb-mode <n>             Raw transport heartbeat mode\n");
+    printf("  --hb-len <n>              Raw transport heartbeat payload length\n");
     printf("  --log-level <n>           0=never .. 5=debug\n");
-    printf("  --adaptive-fec            Enable adaptive FEC ratio\n");
+    printf("  --adaptive-fec            Enable erasure-aware redundancy\n");
     printf("  --small-pkt <n>           Small packet threshold (bytes), 0=off\n");
-    printf("  --enable-pacing           Enable BBR-lite traffic shaping\n");
+    printf("  --enable-pacing           Enable erasure-aware BBR-lite pacing\n");
     printf("  --max-bandwidth <n>       Pacing bandwidth cap (bytes/s), 0=unlimited\n");
     printf("  -h, --help                Print this help\n");
 }
@@ -105,13 +129,18 @@ static void apply_fec_globals(fecraw_config_t &cfg) {
     keep_reconnect = cfg.keep_reconnect;
 
     strncpy(sub_net, cfg.subnet, sizeof(sub_net) - 1);
+    sub_net[sizeof(sub_net) - 1] = '\0';
     sub_net_uint32 = inet_addr(sub_net);
 
-    if (strlen(cfg.tun_dev) > 0)
+    if (strlen(cfg.tun_dev) > 0) {
         strncpy(tun_dev, cfg.tun_dev, sizeof(tun_dev) - 1);
+        tun_dev[sizeof(tun_dev) - 1] = '\0';
+    }
 
     tun_mtu = cfg.tun_mtu;
     mssfix = cfg.mssfix;
+    persist_tun = cfg.persist_tun;
+    manual_set_tun = cfg.manual_set_tun;
     disable_fec = cfg.disable_fec;
 
     {
@@ -152,14 +181,14 @@ static void fill_raw_config(fecraw_config_t &cfg, raw_api_config_t &rcfg) {
     rcfg.seq_mode = cfg.seq_mode;
     rcfg.auto_iptables = cfg.auto_iptables;
     rcfg.disable_anti_replay = cfg.disable_anti_replay;
-    rcfg.disable_bpf_filter = 0;
+    rcfg.disable_bpf_filter = cfg.disable_bpf;
     rcfg.hb_mode = cfg.hb_mode;
     rcfg.hb_len = cfg.hb_len;
     rcfg.socket_buf_size = cfg.socket_buf_size * 1024;
     rcfg.log_level = cfg.log_level;
     rcfg.keep_reconnect = cfg.keep_reconnect;
 
-    strncpy(rcfg.key, cfg.key, sizeof(rcfg.key) - 1);
+    snprintf(rcfg.key, sizeof(rcfg.key), "%s", cfg.key);
 
     snprintf(rcfg.local_addr, sizeof(rcfg.local_addr), "%s:%d",
              cfg.listen_addr, cfg.listen_port);
@@ -189,13 +218,25 @@ static int parse_cli(int argc, char *argv[], fecraw_config_t &cfg) {
         {"fec-timeout",       required_argument, 0, 8},
         {"seq-mode",          required_argument, 0, 9},
         {"auto-rule",         no_argument,       0, 'a'},
+        {"no-auto-rule",      no_argument,       0, 19},
         {"keep-reconnect",    no_argument,       0, 10},
+        {"no-keep-reconnect", no_argument,       0, 20},
+        {"disable-bpf",       no_argument,       0, 21},
+        {"disable-anti-replay", no_argument,     0, 22},
+        {"persist-tun",       no_argument,       0, 23},
+        {"manual-set-tun",    no_argument,       0, 24},
+        {"mssfix",            required_argument, 0, 25},
+        {"socket-buf-size",   required_argument, 0, 26},
+        {"hb-mode",           required_argument, 0, 27},
+        {"hb-len",            required_argument, 0, 28},
         {"log-level",         required_argument, 0, 11},
         {"disable-fec",       no_argument,       0, 12},
         {"adaptive-fec",      no_argument,       0, 13},
         {"small-pkt",         required_argument, 0, 14},
         {"enable-pacing",     no_argument,       0, 15},
         {"max-bandwidth",     required_argument, 0, 16},
+        {"fec-codec",         required_argument, 0, 17},
+        {"rlnc-window",       required_argument, 0, 18},
         {"help",              no_argument,       0, 'h'},
         {NULL, 0, 0, 0}
     };
@@ -208,7 +249,7 @@ static int parse_cli(int argc, char *argv[], fecraw_config_t &cfg) {
                     fprintf(stderr, "Failed to load config: %s\n", optarg);
                     return -1;
                 }
-                return 0;
+                break;
             case 'G':
                 generate_default_config(optarg, 1);
                 printf("Generated server config: %s\n", optarg);
@@ -224,8 +265,11 @@ static int parse_cli(int argc, char *argv[], fecraw_config_t &cfg) {
                 std::string s = optarg;
                 size_t colon = s.rfind(':');
                 if (colon != std::string::npos) {
-                    strncpy(cfg.listen_addr, s.substr(0, colon).c_str(), sizeof(cfg.listen_addr) - 1);
+                    snprintf(cfg.listen_addr, sizeof(cfg.listen_addr), "%s", s.substr(0, colon).c_str());
                     cfg.listen_port = atoi(s.substr(colon + 1).c_str());
+                } else {
+                    fprintf(stderr, "Invalid --listen: %s (expected ip:port)\n", optarg);
+                    return -1;
                 }
                 break;
             }
@@ -233,18 +277,25 @@ static int parse_cli(int argc, char *argv[], fecraw_config_t &cfg) {
                 std::string s = optarg;
                 size_t colon = s.rfind(':');
                 if (colon != std::string::npos) {
-                    strncpy(cfg.remote_addr, s.substr(0, colon).c_str(), sizeof(cfg.remote_addr) - 1);
+                    snprintf(cfg.remote_addr, sizeof(cfg.remote_addr), "%s", s.substr(0, colon).c_str());
                     cfg.remote_port = atoi(s.substr(colon + 1).c_str());
+                } else {
+                    fprintf(stderr, "Invalid --remote: %s (expected ip:port)\n", optarg);
+                    return -1;
                 }
                 break;
             }
-            case 'k': strncpy(cfg.key, optarg, sizeof(cfg.key) - 1); break;
-            case 'f': strncpy(cfg.fec_str, optarg, sizeof(cfg.fec_str) - 1); break;
+            case 'k': snprintf(cfg.key, sizeof(cfg.key), "%s", optarg); break;
+            case 'f': snprintf(cfg.fec_str, sizeof(cfg.fec_str), "%s", optarg); break;
             case 'a': cfg.auto_iptables = 1; break;
             case 1:
                 if (strcmp(optarg, "faketcp") == 0) cfg.raw_mode = 0;
                 else if (strcmp(optarg, "udp") == 0) cfg.raw_mode = 1;
                 else if (strcmp(optarg, "icmp") == 0) cfg.raw_mode = 2;
+                else {
+                    fprintf(stderr, "Invalid --raw-mode: %s (expected faketcp/udp/icmp)\n", optarg);
+                    return -1;
+                }
                 break;
             case 2:
                 if (strcmp(optarg, "aes128cfb") == 0) cfg.cipher_mode = 0;
@@ -254,6 +305,10 @@ static int parse_cli(int argc, char *argv[], fecraw_config_t &cfg) {
                 else if (strcmp(optarg, "aes256gcm") == 0) cfg.cipher_mode = 4;
                 else if (strcmp(optarg, "chacha20poly1305") == 0) cfg.cipher_mode = 5;
                 else if (strcmp(optarg, "auto") == 0) cfg.cipher_mode = 6;
+                else {
+                    fprintf(stderr, "Invalid --cipher: %s\n", optarg);
+                    return -1;
+                }
                 break;
             case 3:
                 if (strcmp(optarg, "hmac_sha1") == 0) cfg.auth_mode = 0;
@@ -261,9 +316,13 @@ static int parse_cli(int argc, char *argv[], fecraw_config_t &cfg) {
                 else if (strcmp(optarg, "crc32") == 0) cfg.auth_mode = 2;
                 else if (strcmp(optarg, "simple") == 0) cfg.auth_mode = 3;
                 else if (strcmp(optarg, "none") == 0) cfg.auth_mode = 4;
+                else {
+                    fprintf(stderr, "Invalid --auth: %s\n", optarg);
+                    return -1;
+                }
                 break;
-            case 4: strncpy(cfg.subnet, optarg, sizeof(cfg.subnet) - 1); break;
-            case 5: strncpy(cfg.tun_dev, optarg, sizeof(cfg.tun_dev) - 1); break;
+            case 4: snprintf(cfg.subnet, sizeof(cfg.subnet), "%s", optarg); break;
+            case 5: snprintf(cfg.tun_dev, sizeof(cfg.tun_dev), "%s", optarg); break;
             case 6: cfg.tun_mtu = atoi(optarg); break;
             case 8: cfg.fec_timeout = atoi(optarg); break;
             case 9: cfg.seq_mode = atoi(optarg); break;
@@ -274,14 +333,54 @@ static int parse_cli(int argc, char *argv[], fecraw_config_t &cfg) {
             case 14: cfg.small_packet_threshold = atoi(optarg); break;
             case 15: cfg.enable_pacing = 1; break;
             case 16: cfg.max_bandwidth = atoll(optarg); break;
+            case 17: {
+                int codec = FECRAW_CODEC_RS;
+                if (parse_fec_codec(optarg, codec) != 0) {
+                    fprintf(stderr, "Invalid --fec-codec: %s (expected rs/rlnc/auto)\n", optarg);
+                    return -1;
+                }
+                cfg.fec_codec = codec;
+                break;
+            }
+            case 18:
+                cfg.rlnc_window = atoi(optarg);
+                if (cfg.rlnc_window < 4) cfg.rlnc_window = 4;
+                if (cfg.rlnc_window > 256) cfg.rlnc_window = 256;
+                break;
+            case 19: cfg.auto_iptables = 0; break;
+            case 20: cfg.keep_reconnect = 0; break;
+            case 21: cfg.disable_bpf = 1; break;
+            case 22: cfg.disable_anti_replay = 1; break;
+            case 23: cfg.persist_tun = 1; break;
+            case 24: cfg.manual_set_tun = 1; break;
+            case 25: cfg.mssfix = atoi(optarg); break;
+            case 26: cfg.socket_buf_size = atoi(optarg); break;
+            case 27: cfg.hb_mode = atoi(optarg); break;
+            case 28: cfg.hb_len = atoi(optarg); break;
             case 'h': print_usage(); exit(0);
             default: print_usage(); exit(1);
         }
     }
 
+    // Validate after every config file and CLI override has been processed.
+    // This permits e.g. --config common.toml --client while still rejecting a
+    // standalone config that never selects a role.
     if (cfg.is_server < 0) {
-        fprintf(stderr, "Error: specify -s (server) or -c (client)\n");
-        print_usage();
+        fprintf(stderr, "Error: specify mode in TOML or use -s/-c\n");
+        return -1;
+    }
+    if (cfg.seq_mode < 0 || cfg.seq_mode > 4) {
+        fprintf(stderr, "Invalid --seq-mode: %d (expected 0..4)\n", cfg.seq_mode);
+        return -1;
+    }
+    if (cfg.socket_buf_size <= 0 || cfg.hb_len < 0 || cfg.tun_mtu <= 0 ||
+        cfg.fec_mtu <= 0 || cfg.mssfix < 0 || cfg.listen_port <= 0 ||
+        cfg.listen_port > 65535 || cfg.remote_port < 0 || cfg.remote_port > 65535) {
+        fprintf(stderr, "Invalid numeric configuration value\n");
+        return -1;
+    }
+    if (cfg.log_level < 0 || cfg.log_level > 5) {
+        fprintf(stderr, "Invalid --log-level: %d (expected 0..5)\n", cfg.log_level);
         return -1;
     }
     return 0;
@@ -292,10 +391,12 @@ static void sigpipe_cb(struct ev_loop *l, ev_signal *w, int revents) {
 }
 static void sigterm_cb(struct ev_loop *l, ev_signal *w, int revents) {
     mylog(log_info, "got sigterm, exit");
+    raw_api_cleanup();
     myexit(0);
 }
 static void sigint_cb(struct ev_loop *l, ev_signal *w, int revents) {
     mylog(log_info, "got sigint, exit");
+    raw_api_cleanup();
     myexit(0);
 }
 
@@ -306,8 +407,6 @@ int main(int argc, char *argv[]) {
     assert(sizeof(unsigned short) == 2);
     assert(sizeof(unsigned int) == 4);
     assert(sizeof(unsigned long long) == 8);
-
-    dup2(1, 2);
 
     if (argc == 1) {
         print_usage();
@@ -326,7 +425,14 @@ int main(int argc, char *argv[]) {
 
     raw_api_config_t rcfg;
     fill_raw_config(g_cfg, rcfg);
+
+    // AEAD already authenticates and encrypts the entire raw payload. Keep
+    // dest.cook enabled for protocol-v2 telemetry/pacing, but skip the legacy
+    // inner CRC32/obscure/XOR transform.
+    fecraw_disable_inner_cook = (g_cfg.cipher_mode == 4 || g_cfg.cipher_mode == 5);
+
     raw_api_init(&rcfg);
+    atexit(raw_api_cleanup);
     raw_api_setup();
 
     struct ev_loop *loop = ev_default_loop(0);
@@ -348,10 +454,10 @@ int main(int argc, char *argv[]) {
     }
 
     mylog(log_info, "fecraw starting in %s mode\n", g_cfg.is_server ? "server" : "client");
-    mylog(log_info, "raw_mode=%s cipher=%s fec=%s adaptive=%d pacing=%d small_pkt=%d\n",
+    mylog(log_info, "raw_mode=%s cipher=%s fec=%s codec=%s window=%d adaptive=%d pacing=%d small_pkt=%d\n",
           raw_api_mode_name(g_cfg.raw_mode), cipher_mode_name(g_cfg.cipher_mode),
-          g_cfg.fec_str, g_cfg.fec_adaptive, g_cfg.enable_pacing,
-          g_cfg.small_packet_threshold);
+          g_cfg.fec_str, fecraw_codec_name(g_cfg.fec_codec), g_cfg.rlnc_window,
+          g_cfg.fec_adaptive, g_cfg.enable_pacing, g_cfg.small_packet_threshold);
 
     sub_net_uint32 = inet_addr(sub_net);
 

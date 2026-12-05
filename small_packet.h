@@ -14,13 +14,12 @@
 
 #include <cstdint>
 #include <cstring>
-#include <map>
+#include <bitset>
 #include <pthread.h>
 
 static const uint8_t SMALL_PKT_MARKER = 0xFE;
 static const int     SMALL_PKT_HEADER = 5;  // 1 marker + 4 seq
-static const int     SMALL_PKT_MAX_SEEN = 1000;
-static const int     SMALL_PKT_EVICT_TO = 500;
+static const int     SMALL_PKT_DEDUP_WINDOW = 1024;
 
 struct small_packet_sender_t {
     uint32_t seq;
@@ -69,11 +68,24 @@ struct small_packet_sender_t {
 };
 
 struct small_packet_receiver_t {
-    std::map<uint32_t, bool> seen;
+    std::bitset<SMALL_PKT_DEDUP_WINDOW> seen_window;
+    uint32_t highest_seq;
+    bool initialized;
     pthread_mutex_t mu;
 
     void init() {
+        seen_window.reset();
+        highest_seq = 0;
+        initialized = false;
         pthread_mutex_init(&mu, NULL);
+    }
+
+    void reset() {
+        pthread_mutex_lock(&mu);
+        seen_window.reset();
+        highest_seq = 0;
+        initialized = false;
+        pthread_mutex_unlock(&mu);
     }
 
     void destroy() {
@@ -85,8 +97,11 @@ struct small_packet_receiver_t {
     }
 
     /*
-     * Parse and deduplicate. Returns payload length into `out_payload`,
-     * or -1 if this is a duplicate.
+     * Parse and deduplicate with serial-number arithmetic. Bit 0 represents the
+     * newest accepted sequence, bit N a packet N positions behind it. Casting
+     * the unsigned subtraction to int32_t makes 0xffffffff -> 0 a normal +1
+     * advance while the 1024-packet window stays far below the 2^31 ambiguity
+     * bound.
      */
     int receive(const char *data, int len, char *out_payload, int out_cap) {
         if (!is_small_packet(data, len)) return -1;
@@ -96,19 +111,36 @@ struct small_packet_receiver_t {
                      ((uint32_t)(uint8_t)data[3] << 8)  |
                      ((uint32_t)(uint8_t)data[4]);
 
+        bool accept = false;
         pthread_mutex_lock(&mu);
-        if (seen.count(s)) {
-            pthread_mutex_unlock(&mu);
-            return -1;  // duplicate
-        }
-        seen[s] = true;
-        if ((int)seen.size() > SMALL_PKT_MAX_SEEN) {
-            auto it = seen.begin();
-            while ((int)seen.size() > SMALL_PKT_EVICT_TO) {
-                it = seen.erase(it);
+        if (!initialized) {
+            initialized = true;
+            highest_seq = s;
+            seen_window.reset();
+            seen_window.set(0);
+            accept = true;
+        } else {
+            int32_t delta = (int32_t)(s - highest_seq);
+            if (delta > 0) {
+                if ((uint32_t)delta >= (uint32_t)SMALL_PKT_DEDUP_WINDOW)
+                    seen_window.reset();
+                else
+                    seen_window <<= (size_t)delta;
+                highest_seq = s;
+                seen_window.set(0);
+                accept = true;
+            } else if (delta < 0) {
+                uint32_t behind = highest_seq - s;
+                if (behind < (uint32_t)SMALL_PKT_DEDUP_WINDOW &&
+                    !seen_window.test((size_t)behind)) {
+                    seen_window.set((size_t)behind);
+                    accept = true;
+                }
             }
         }
         pthread_mutex_unlock(&mu);
+
+        if (!accept) return -1;
 
         int payload_len = len - SMALL_PKT_HEADER;
         if (payload_len > out_cap) payload_len = out_cap;

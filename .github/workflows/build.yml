@@ -7,6 +7,10 @@ on:
   pull_request:
     branches: [master, main]
 
+concurrency:
+  group: build-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build-x86_64:
     runs-on: ubuntu-latest
@@ -18,8 +22,14 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y g++ libssl-dev
 
+      - name: Unit tests
+        run: make test
+
       - name: Build
         run: make
+
+      - name: Feature smoke tests
+        run: bash scripts/test_features.sh
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
@@ -28,6 +38,34 @@ jobs:
           path: |
             fecraw
             build/libudp2raw_raw.so
+            scripts/install.sh
+            scripts/fecraw-tui
+            systemd/fecraw.service
+            LICENSE
+            THIRD_PARTY_NOTICES.md
+            third_party/NRUP-LICENSE
+
+  integration-netns:
+    needs: build-x86_64
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install network namespace dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y iproute2 iptables iputils-ping
+
+      - name: Download x86_64 build
+        uses: actions/download-artifact@v4
+        with:
+          name: fecraw-x86_64
+          path: .
+
+      - name: Privileged network-namespace E2E
+        run: |
+          chmod +x fecraw scripts/test_netns.sh
+          sudo bash scripts/test_netns.sh
 
   build-arm64:
     runs-on: ubuntu-latest
@@ -37,7 +75,7 @@ jobs:
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v3
 
-      - name: Build in ARM64 container
+      - name: Test and build in ARM64 container
         run: |
           docker run --rm --platform linux/arm64 \
             -v "$(pwd):/workspace" -w /workspace \
@@ -45,6 +83,7 @@ jobs:
               export DEBIAN_FRONTEND=noninteractive
               apt-get update
               apt-get install -y g++ libssl-dev make
+              make test
               make
             '
 
@@ -55,9 +94,15 @@ jobs:
           path: |
             fecraw
             build/libudp2raw_raw.so
+            scripts/install.sh
+            scripts/fecraw-tui
+            systemd/fecraw.service
+            LICENSE
+            THIRD_PARTY_NOTICES.md
+            third_party/NRUP-LICENSE
 
   release:
-    needs: [build-x86_64, build-arm64]
+    needs: [build-x86_64, build-arm64, integration-netns]
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/')
     permissions:
@@ -74,7 +119,12 @@ jobs:
           for d in artifacts/fecraw-*; do
             arch=$(basename "$d" | sed 's/fecraw-//')
             mkdir -p "release/$arch"
-            cp "$d/fecraw" "$d/libudp2raw_raw.so" "release/$arch/"
+            cp "$d/fecraw" "$d/build/libudp2raw_raw.so" "release/$arch/"
+            cp "$d/scripts/install.sh" "$d/scripts/fecraw-tui" "$d/systemd/fecraw.service" "release/$arch/"
+            cp "$d/LICENSE" "$d/THIRD_PARTY_NOTICES.md" "release/$arch/"
+            mkdir -p "release/$arch/third_party"
+            cp "$d/third_party/NRUP-LICENSE" "release/$arch/third_party/"
+            chmod +x "release/$arch/install.sh" "release/$arch/fecraw-tui"
             tar -czf "release/fecraw-${arch}.tar.gz" -C "release/$arch" .
           done
 

@@ -1,6 +1,6 @@
 [Unit]
 Description=fecraw - Unified FEC VPN + TCP Disguise
-After=network.target
+After=network-online.target
 Wants=network-online.target
 
 [Service]
@@ -9,6 +9,14 @@ ExecStart=/usr/local/bin/fecraw --config /etc/fecraw/fecraw.toml
 Restart=always
 RestartSec=3
 LimitNOFILE=65535
+
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW
+AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=full
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK AF_PACKET
 
 [Install]
 WantedBy=multi-user.target
