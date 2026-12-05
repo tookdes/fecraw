@@ -53,6 +53,16 @@ int main() {
     old_frame[5] = 'x';
     assert(wrap_rx.receive(old_frame, 6, frame, sizeof(frame)) == -1);
 
+    // A peer process restart begins at seq=0 again. Resetting the authenticated
+    // session epoch must make that packet admissible immediately instead of
+    // waiting for it to catch up with the old 1024-packet window.
+    wrap_rx.reset();
+    tx.seq = 0;
+    const char restart_payload[] = "restart";
+    n = tx.build_frame(restart_payload, sizeof(restart_payload), frame, sizeof(frame));
+    assert(n > 0);
+    expect_accept(wrap_rx, frame, n, restart_payload);
+
     // Dynamic redundancy is now driven by protocol-v2 physical-loss feedback.
     tx.update_loss(0.80);
     tx.update_loss(0.80);

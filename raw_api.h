@@ -53,6 +53,9 @@ RAW_API int raw_api_client_loop(int bridge_fd);
 
 RAW_API int raw_api_server_loop(int bridge_fd);
 
+/* Monotonic generation of authenticated bridge sessions on the raw server. */
+RAW_API unsigned long long raw_api_bridge_generation(void);
+
 RAW_API unsigned int raw_api_get_true_random_nz(void);
 
 RAW_API const char *raw_api_mode_name(int mode);

@@ -273,11 +273,15 @@ int conn_manager_t::clear_inactive0() {
             it = mp.begin();
         }
 
-        if (it->second->state.server_current_state == server_ready && current_time - it->second->last_hb_recv_time <= server_conn_timeout) {
+        u64_t ready_timeout = bridge_mode ? bridge_conn_timeout : server_conn_timeout;
+        if (it->second->state.server_current_state == server_ready &&
+            current_time - it->second->last_hb_recv_time <= ready_timeout) {
             it++;
-        } else if (it->second->state.server_current_state != server_ready && current_time - it->second->last_state_time <= server_handshake_timeout) {
+        } else if (it->second->state.server_current_state != server_ready &&
+                   current_time - it->second->last_state_time <= server_handshake_timeout) {
             it++;
-        } else if (it->second->blob != 0 && it->second->blob->conv_manager.s.get_size() > 0) {
+        } else if (!bridge_mode && it->second->blob != 0 &&
+                   it->second->blob->conv_manager.s.get_size() > 0) {
             assert(it->second->state.server_current_state == server_ready);
             it++;
         } else {

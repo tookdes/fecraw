@@ -36,12 +36,39 @@ static window_rlnc_sender_t g_rlnc_send;
 static window_rlnc_receiver_t g_rlnc_recv;
 static int g_tx_codec = FECRAW_CODEC_RS;
 static double g_rlnc_last_activity_s = 0;
+static int g_base_data = 20;
+static int g_base_parity = 10;
 static const double kRlncTailIdleS = 0.005;
 
 static void *raw_thread_func(void *arg) {
     int fd = *(int *)arg;
     raw_api_client_loop(fd);
     return NULL;
+}
+
+static void reset_peer_session(conn_info_t &conn_info) {
+    conn_info.fec_decode_manager.clear();
+    conn_info.fec_encode_manager.clear_data();
+    g_fecraw_telemetry.init(true);
+
+    g_rlnc_send.init(g_cfg.rlnc_window, g_cfg.fec_mtu,
+                     g_base_data, g_base_parity);
+    g_rlnc_recv.reset();
+    g_tx_codec =
+        g_cfg.fec_codec == FECRAW_CODEC_RLNC ? FECRAW_CODEC_RLNC : FECRAW_CODEC_RS;
+    g_rlnc_last_activity_s = 0;
+
+    if (g_cfg.fec_adaptive)
+        g_adaptive.init(g_base_data, g_base_parity);
+
+    if (g_cfg.small_packet_threshold > 0) {
+        g_sp_send.init(g_cfg.small_packet_threshold,
+                       g_cfg.small_packet_redundancy);
+        g_sp_recv.reset();
+    }
+
+    if (g_cfg.enable_pacing)
+        g_fecraw_pacing.init(g_cfg.max_bandwidth);
 }
 
 static int choose_tx_codec() {
@@ -193,6 +220,7 @@ static void bridge_recv_cb(struct ev_loop *loop, struct ev_io *watcher, int reve
         } else {
             if (got_feed_back) mylog(log_warn, "server restarted, reconnecting\n");
             got_feed_back = 0;
+            reset_peer_session(conn_info);
         }
         return;
     } else if (header == header_normal) {
@@ -318,6 +346,8 @@ int fecraw_client_event_loop() {
     auto tail = g_fec_par.get_tail();
     int base_data = (int)tail.x;
     int base_parity = (int)tail.y;
+    g_base_data = base_data;
+    g_base_parity = base_parity;
     g_rlnc_send.init(g_cfg.rlnc_window, g_cfg.fec_mtu, base_data, base_parity);
     g_rlnc_recv.init();
     g_tx_codec = g_cfg.fec_codec == FECRAW_CODEC_RLNC ? FECRAW_CODEC_RLNC : FECRAW_CODEC_RS;

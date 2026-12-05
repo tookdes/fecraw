@@ -55,6 +55,12 @@ const uint32_t conv_timeout = 180000;  // ms. 120 second
 const u32_t client_conn_timeout = 10000;                              // ms.
 const u32_t client_conn_uplink_timeout = client_conn_timeout + 2000;  // ms
 
+// bridge_mode is a single point-to-point session. Waiting the generic
+// server_conn_timeout (4 minutes) makes a restarted client unusable. Ten
+// seconds matches the client's own dead-peer horizon while still tolerating
+// WAN heartbeat loss and jitter.
+const uint32_t bridge_conn_timeout = client_conn_timeout;
+
 const uint32_t server_conn_timeout = conv_timeout + 60000;  // ms. this should be 60s+ longer than conv_timeout,so that conv_manager can destruct convs gradually,to avoid latency glicth
 // const u32_t server_conn_timeout=conv_timeout+10000;//for test
 

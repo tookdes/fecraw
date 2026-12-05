@@ -36,12 +36,54 @@ static window_rlnc_sender_t g_srv_rlnc_send;
 static window_rlnc_receiver_t g_srv_rlnc_recv;
 static int g_srv_tx_codec = FECRAW_CODEC_RS;
 static double g_srv_rlnc_last_activity_s = 0;
+static unsigned long long g_srv_bridge_generation = 0;
+static int g_srv_base_data = 20;
+static int g_srv_base_parity = 10;
 static const double kSrvRlncTailIdleS = 0.005;
 
 static void *raw_thread_func(void *arg) {
     int fd = *(int *)arg;
     raw_api_server_loop(fd);
     return NULL;
+}
+
+static void reset_peer_session(conn_info_t &conn_info,
+                               unsigned long long generation) {
+    if (generation == 0 || generation == g_srv_bridge_generation) return;
+
+    bool replacing = g_srv_bridge_generation != 0;
+    g_srv_bridge_generation = generation;
+    got_first_packet = 0;
+
+    // A restarted peer starts all wire sequence spaces from a fresh epoch.
+    // Drop partial state from the old peer before consuming the first packet of
+    // this authenticated raw session.
+    conn_info.fec_decode_manager.clear();
+    conn_info.fec_encode_manager.clear_data();
+    g_fecraw_telemetry.init(true);
+
+    g_srv_rlnc_send.init(g_cfg.rlnc_window, g_cfg.fec_mtu,
+                         g_srv_base_data, g_srv_base_parity);
+    g_srv_rlnc_recv.reset();
+    g_srv_tx_codec =
+        g_cfg.fec_codec == FECRAW_CODEC_RLNC ? FECRAW_CODEC_RLNC : FECRAW_CODEC_RS;
+    g_srv_rlnc_last_activity_s = 0;
+
+    if (g_cfg.fec_adaptive)
+        g_srv_adaptive.init(g_srv_base_data, g_srv_base_parity);
+
+    if (g_cfg.small_packet_threshold > 0) {
+        g_srv_sp_send.init(g_cfg.small_packet_threshold,
+                           g_cfg.small_packet_redundancy);
+        g_srv_sp_recv.reset();
+    }
+
+    if (g_cfg.enable_pacing)
+        g_fecraw_pacing.init(g_cfg.max_bandwidth);
+
+    if (replacing)
+        mylog(log_info, "[server] peer session reset, bridge generation=%llu\n",
+              generation);
 }
 
 static int choose_tx_codec() {
@@ -169,6 +211,8 @@ static void bridge_recv_cb(struct ev_loop *loop, struct ev_io *watcher, int reve
         mylog(log_warn, "de_cook failed\n");
         return;
     }
+
+    reset_peer_session(conn_info, raw_api_bridge_generation());
 
     if (!fecraw_process_wire_input(conn_info, raw_dest, data, len,
                                     g_srv_adaptive, g_srv_sp_send, "server"))
@@ -298,6 +342,8 @@ int fecraw_server_event_loop() {
     auto tail = g_fec_par.get_tail();
     int base_data = (int)tail.x;
     int base_parity = (int)tail.y;
+    g_srv_base_data = base_data;
+    g_srv_base_parity = base_parity;
     g_srv_rlnc_send.init(g_cfg.rlnc_window, g_cfg.fec_mtu, base_data, base_parity);
     g_srv_rlnc_recv.init();
     g_srv_tx_codec = g_cfg.fec_codec == FECRAW_CODEC_RLNC ? FECRAW_CODEC_RLNC : FECRAW_CODEC_RS;

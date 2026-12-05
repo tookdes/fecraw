@@ -19,6 +19,7 @@
 #include "fd_manager.h"
 
 #include "raw_api.h"
+#include <atomic>
 
 extern int client_event_loop();
 extern int server_event_loop();
@@ -27,6 +28,7 @@ extern int disable_bpf_filter;
 extern int use_tcp_dummy_socket;
 extern int bridge_mode;
 extern int about_to_exit;
+extern std::atomic<unsigned long long> g_bridge_generation;
 
 static int raw_cleanup_done = 0;
 
@@ -108,6 +110,10 @@ int raw_api_server_loop(int bridge_fd) {
     bridge_mode = 1;
     udp_fd = bridge_fd;
     return server_event_loop();
+}
+
+unsigned long long raw_api_bridge_generation(void) {
+    return g_bridge_generation.load(std::memory_order_acquire);
 }
 
 unsigned int raw_api_get_true_random_nz(void) {

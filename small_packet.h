@@ -80,6 +80,14 @@ struct small_packet_receiver_t {
         pthread_mutex_init(&mu, NULL);
     }
 
+    void reset() {
+        pthread_mutex_lock(&mu);
+        seen_window.reset();
+        highest_seq = 0;
+        initialized = false;
+        pthread_mutex_unlock(&mu);
+    }
+
     void destroy() {
         pthread_mutex_destroy(&mu);
     }

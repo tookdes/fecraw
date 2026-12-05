@@ -183,6 +183,56 @@ log "probing normal RS FEC path with a large inner packet"
 sudo ip netns exec "$CLIENT_NS" ping -n -c 3 -W 1 -s 900 10.22.22.1 >/dev/null ||
     fail "large-packet RS FEC ping failed"
 
+log "restarting client while server remains alive"
+sudo kill -TERM "$CLIENT_PID"
+for _ in $(seq 1 50); do
+    pid_alive "$CLIENT_PID" || break
+    sleep 0.1
+done
+pid_alive "$CLIENT_PID" && fail "client ignored SIGTERM during restart"
+
+# The client cleans up its own raw rule on graceful systemctl-style restart.
+for _ in $(seq 1 50); do
+    if ! sudo ip netns exec "$CLIENT_NS" iptables -S 2>/dev/null | grep -q 'udp2rawDwrW'; then
+        break
+    fi
+    sleep 0.1
+done
+if sudo ip netns exec "$CLIENT_NS" iptables -S 2>/dev/null | grep -q 'udp2rawDwrW'; then
+    fail "old client iptables chain survived restart"
+fi
+
+rm -f "$CLIENT_PIDFILE"
+start_in_ns "$CLIENT_NS" "$CLIENT_PIDFILE" "$CLIENT_LOG"     "$BIN" -c --listen 10.250.0.2:3333 --remote 10.250.0.1:4096 "${COMMON_ARGS[@]}"
+CLIENT_WRAPPER="$LAST_WRAPPER"
+
+for _ in $(seq 1 100); do
+    [ -s "$CLIENT_PIDFILE" ] && break
+    sleep 0.05
+done
+[ -s "$CLIENT_PIDFILE" ] || fail "restarted client did not publish a PID"
+CLIENT_PID="$(cat "$CLIENT_PIDFILE")"
+pid_alive "$CLIENT_PID" || fail "restarted client exited during startup"
+
+for _ in $(seq 1 150); do
+    if sudo ip -n "$CLIENT_NS" link show tun0 >/dev/null 2>&1; then
+        sudo ip -n "$CLIENT_NS" route replace 10.22.22.1 dev tun0 >/dev/null 2>&1 || true
+        if sudo ip netns exec "$CLIENT_NS" ping -n -c 1 -W 1 10.22.22.1 >/dev/null 2>&1; then
+            break
+        fi
+    fi
+    pid_alive "$SERVER_PID" || fail "server died during client restart"
+    pid_alive "$CLIENT_PID" || fail "restarted client died before reconnect"
+    sleep 0.1
+done
+
+sudo ip netns exec "$CLIENT_NS" ping -n -c 3 -W 1 10.22.22.1 >/dev/null ||
+    fail "small-packet traffic did not recover after client restart"
+sudo ip netns exec "$CLIENT_NS" ping -n -c 2 -W 1 -s 900 10.22.22.1 >/dev/null ||
+    fail "RS FEC traffic did not recover after client restart"
+
+log "client restart reconnected without restarting server"
+
 log "sending SIGTERM to both real fecraw PIDs"
 sudo kill -TERM "$CLIENT_PID"
 sudo kill -TERM "$SERVER_PID"
@@ -193,8 +243,8 @@ for _ in $(seq 1 50); do
     fi
     sleep 0.1
 done
-pid_alive "$CLIENT_PID" && fail "client ignored SIGTERM"
-pid_alive "$SERVER_PID" && fail "server ignored SIGTERM"
+pid_alive "$CLIENT_PID" && fail "client ignored final SIGTERM"
+pid_alive "$SERVER_PID" && fail "server ignored final SIGTERM"
 
 # raw_api_cleanup() must have removed the per-process chains before exit.
 if sudo ip netns exec "$SERVER_NS" iptables -S 2>/dev/null | grep -q 'udp2rawDwrW'; then
@@ -204,4 +254,4 @@ if sudo ip netns exec "$CLIENT_NS" iptables -S 2>/dev/null | grep -q 'udp2rawDwr
     fail "client left udp2raw iptables chains after SIGTERM"
 fi
 
-log "PASS: handshake + AEAD + small-packet + RS-FEC TUN + SIGTERM + iptables cleanup"
+log "PASS: handshake + AEAD + small-packet + RS-FEC + client-restart reconnect + SIGTERM + iptables cleanup"
