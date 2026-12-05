@@ -24,6 +24,9 @@ jobs:
       - name: Build
         run: make
 
+      - name: Feature smoke tests
+        run: bash scripts/test_features.sh
+
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -31,6 +34,9 @@ jobs:
           path: |
             fecraw
             build/libudp2raw_raw.so
+            scripts/install.sh
+            scripts/fecraw-tui
+            systemd/fecraw.service
 
   build-arm64:
     runs-on: ubuntu-latest
@@ -59,6 +65,9 @@ jobs:
           path: |
             fecraw
             build/libudp2raw_raw.so
+            scripts/install.sh
+            scripts/fecraw-tui
+            systemd/fecraw.service
 
   release:
     needs: [build-x86_64, build-arm64]
@@ -78,7 +87,9 @@ jobs:
           for d in artifacts/fecraw-*; do
             arch=$(basename "$d" | sed 's/fecraw-//')
             mkdir -p "release/$arch"
-            cp "$d/fecraw" "$d/libudp2raw_raw.so" "release/$arch/"
+            cp "$d/fecraw" "$d/build/libudp2raw_raw.so" "release/$arch/"
+            cp "$d/scripts/install.sh" "$d/scripts/fecraw-tui" "$d/systemd/fecraw.service" "release/$arch/"
+            chmod +x "release/$arch/install.sh" "release/$arch/fecraw-tui"
             tar -czf "release/fecraw-${arch}.tar.gz" -C "release/$arch" .
           done
 

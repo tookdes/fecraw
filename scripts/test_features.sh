@@ -18,11 +18,21 @@ info() { echo -e "${YELLOW}[TEST]${NC} $*"; }
 FECRAW="./fecraw"
 [ -x "$FECRAW" ] || { echo "ERROR: $FECRAW not found. Run 'make' first."; exit 1; }
 
+# ---- Test 0: real C++ unit tests ----
+info "0. 运行数据面单元测试"
+if make test >/tmp/fecraw_make_test_$.log 2>&1; then
+    pass "telemetry / RLNC / small-packet unit tests"
+else
+    cat /tmp/fecraw_make_test_$.log
+    fail "make test failed"
+fi
+rm -f /tmp/fecraw_make_test_$.log
+
 # ---- Test 1: binary runs and shows help ----
 info "1. 帮助文本包含新特性选项"
 HELP_TEXT=$($FECRAW --help 2>&1 || true)
 
-for keyword in "adaptive-fec" "aes256gcm" "chacha20poly1305" "enable-pacing" "small-pkt" "max-bandwidth"; do
+for keyword in "adaptive-fec" "aes256gcm" "chacha20poly1305" "enable-pacing" "small-pkt" "max-bandwidth" "no-auto-rule" "disable-bpf"; do
     if echo "$HELP_TEXT" | grep -q "$keyword"; then
         pass "help 包含 --$keyword"
     else
@@ -57,6 +67,19 @@ else
 fi
 
 rm -f "$TMPCONF_C"
+
+# ---- Test 3b: invalid enum values fail instead of silently falling back ----
+info "3b. CLI 严格校验错误枚举"
+if $FECRAW -c --cipher definitely-invalid --help >/dev/null 2>&1; then
+    fail "非法 cipher 被静默接受"
+else
+    pass "非法 cipher 被拒绝"
+fi
+if $FECRAW -c --raw-mode definitely-invalid --help >/dev/null 2>&1; then
+    fail "非法 raw-mode 被静默接受"
+else
+    pass "非法 raw-mode 被拒绝"
+fi
 
 # ---- Test 4: shared library links OpenSSL ----
 info "4. 共享库链接 OpenSSL"

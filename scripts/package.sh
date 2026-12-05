@@ -34,6 +34,7 @@ if [ "$1" = "--source" ]; then
 
     # ref 依赖项目
     cp -r "$PROJECT_DIR/ref" "$PKG_DIR/ref"
+    rm -rf "$PKG_DIR/ref/NRUP"
 
     # 写构建说明
     cat > "$PKG_DIR/BUILD.txt" << 'BEOF'
