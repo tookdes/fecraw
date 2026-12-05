@@ -23,6 +23,7 @@ TARGET = fecraw
 RAW_SO = $(BUILD_DIR)/libudp2raw_raw.so
 TEST_TARGET = $(BUILD_DIR)/telemetry_test
 RLNC_TEST_TARGET = $(BUILD_DIR)/window_rlnc_test
+SMALL_PKT_TEST_TARGET = $(BUILD_DIR)/small_packet_test
 
 # ---- FEC side objects (UDPspeeder + tinyfecVPN + fecraw glue) ----
 FEC_OBJS = \
@@ -205,9 +206,13 @@ $(TEST_TARGET): tests/telemetry_test.cpp telemetry.cpp telemetry.h adaptive_fec.
 $(RLNC_TEST_TARGET): tests/window_rlnc_test.cpp window_rlnc.cpp window_rlnc.h
 	$(CC) $(CFLAGS_COMMON) -I. tests/window_rlnc_test.cpp window_rlnc.cpp -o $@
 
-test: $(BUILD_DIR) $(TEST_TARGET) $(RLNC_TEST_TARGET)
+$(SMALL_PKT_TEST_TARGET): tests/small_packet_test.cpp small_packet.h
+	$(CC) $(CFLAGS_COMMON) -I. tests/small_packet_test.cpp -o $@ -lpthread
+
+test: $(BUILD_DIR) $(TEST_TARGET) $(RLNC_TEST_TARGET) $(SMALL_PKT_TEST_TARGET)
 	$(TEST_TARGET)
 	$(RLNC_TEST_TARGET)
+	$(SMALL_PKT_TEST_TARGET)
 
 clean:
 	rm -rf $(BUILD_DIR) $(TARGET)

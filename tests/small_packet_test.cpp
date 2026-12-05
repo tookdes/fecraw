@@ -1,0 +1,62 @@
+#include "small_packet.h"
+
+#include <cassert>
+#include <cstdio>
+#include <cstring>
+
+static void expect_accept(small_packet_receiver_t &rx,
+                          const char *frame, int len,
+                          const char *payload) {
+    char out[128];
+    int n = rx.receive(frame, len, out, sizeof(out));
+    assert(n == (int)std::strlen(payload) + 1);
+    assert(std::strcmp(out, payload) == 0);
+}
+
+int main() {
+    small_packet_sender_t tx;
+    small_packet_receiver_t rx;
+    tx.init(128, 2);
+    rx.init();
+
+    char frame[256];
+
+    const char one[] = "one";
+    int n = tx.build_frame(one, sizeof(one), frame, sizeof(frame));
+    assert(n > 0);
+    expect_accept(rx, frame, n, one);
+    assert(rx.receive(frame, n, frame, sizeof(frame)) == -1);
+
+    // Force the sender through the uint32_t wrap boundary. 0xfffffffe,
+    // 0xffffffff, 0 and 1 must all be considered monotonically newer.
+    tx.seq = 0xfffffffeu;
+    const char *payloads[] = {"wrap-a", "wrap-b", "wrap-c", "wrap-d"};
+    for (int i = 0; i < 4; ++i) {
+        n = tx.build_frame(payloads[i], (int)std::strlen(payloads[i]) + 1,
+                           frame, sizeof(frame));
+        assert(n > 0);
+        expect_accept(rx, frame, n, payloads[i]);
+    }
+
+    // A packet older than the complete window is rejected rather than
+    // re-admitted after eviction.
+    char old_frame[32];
+    std::memset(old_frame, 0, sizeof(old_frame));
+    old_frame[0] = (char)SMALL_PKT_MARKER;
+    uint32_t old_seq = 1u - (uint32_t)SMALL_PKT_DEDUP_WINDOW;
+    old_frame[1] = (char)(old_seq >> 24);
+    old_frame[2] = (char)(old_seq >> 16);
+    old_frame[3] = (char)(old_seq >> 8);
+    old_frame[4] = (char)old_seq;
+    old_frame[5] = 'x';
+    assert(rx.receive(old_frame, 6, frame, sizeof(frame)) == -1);
+
+    // Dynamic redundancy is now driven by protocol-v2 physical-loss feedback.
+    tx.update_loss(0.80);
+    tx.update_loss(0.80);
+    assert(tx.get_redundancy() >= 3);
+
+    rx.destroy();
+    std::printf("small-packet: duplicate + wraparound window OK\n");
+    return 0;
+}
