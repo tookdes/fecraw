@@ -18,6 +18,7 @@ The MIT license permits use, modification, and redistribution provided the copyr
 ## NRUP
 
 - Project: https://github.com/Nyarime/NRUP
-- License: see the upstream repository
+- License: Apache License 2.0
+- License copy retained at: `third_party/NRUP-LICENSE`
 
-Earlier fecraw experiments used NRUP as a reference for adaptive FEC, small-packet redundancy and congestion-control ideas. The full NRUP source mirror is no longer vendored because it is not part of the fecraw build; attribution and the upstream link are retained here.
+Earlier fecraw experiments used NRUP as a reference for adaptive FEC, small-packet redundancy and congestion-control ideas. The full NRUP source mirror is no longer vendored because it is not part of the fecraw build; the required license copy and upstream attribution are retained.
