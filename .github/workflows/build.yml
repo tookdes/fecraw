@@ -2,10 +2,14 @@ name: Build
 
 on:
   push:
-    branches: [master, main, feat/erasure-aware-fec-v2]
+    branches: [master, main]
     tags: ['v*']
   pull_request:
     branches: [master, main]
+
+concurrency:
+  group: build-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build-x86_64:

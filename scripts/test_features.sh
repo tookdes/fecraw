@@ -18,6 +18,15 @@ info() { echo -e "${YELLOW}[TEST]${NC} $*"; }
 FECRAW="./fecraw"
 [ -x "$FECRAW" ] || { echo "ERROR: $FECRAW not found. Run 'make' first."; exit 1; }
 
+info "Shell script syntax"
+for script in scripts/install.sh scripts/fecraw-tui scripts/package.sh; do
+    if bash -n "$script"; then
+        pass "$script syntax"
+    else
+        fail "$script syntax"
+    fi
+done
+
 # ---- Test 0: real C++ unit tests ----
 info "0. 运行数据面单元测试"
 if make test >/tmp/fecraw_make_test_$.log 2>&1; then
@@ -160,14 +169,16 @@ if [ -f "scripts/package.sh" ]; then
     if bash scripts/package.sh --source 2>/dev/null; then
         SRC_PKG=$(ls -t fecraw-src-*.tar.gz 2>/dev/null | head -1)
         if [ -n "$SRC_PKG" ]; then
+            TAR_LIST="/tmp/fecraw_tar_list_$.txt"
+            tar tzf "$SRC_PKG" > "$TAR_LIST"
             for check_path in "ref/udp2raw" "makefile" "adaptive_fec.h" "pacing.h" "small_packet.h"; do
-                if tar tzf "$SRC_PKG" | grep -q "$check_path"; then
+                if grep -q "$check_path" "$TAR_LIST"; then
                     pass "源码包包含 $check_path"
                 else
                     fail "源码包缺少 $check_path"
                 fi
             done
-            rm -f "$SRC_PKG"
+            rm -f "$TAR_LIST" "$SRC_PKG"
         else
             fail "源码包 tar.gz 未生成"
         fi
