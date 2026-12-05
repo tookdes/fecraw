@@ -332,19 +332,6 @@ static int parse_toml_config(const char *path, fecraw_config_t &cfg) {
 
     if (cfg.rlnc_window < 4) cfg.rlnc_window = 4;
     if (cfg.rlnc_window > 256) cfg.rlnc_window = 256;
-    if (cfg.seq_mode < 0 || cfg.seq_mode > 4) {
-        fprintf(stderr, "Invalid seq_mode: %d (expected 0..4)\n", cfg.seq_mode);
-        return -1;
-    }
-    if (cfg.socket_buf_size <= 0 || cfg.hb_len < 0 || cfg.tun_mtu <= 0 ||
-        cfg.fec_mtu <= 0 || cfg.mssfix < 0) {
-        fprintf(stderr, "Invalid size in configuration\n");
-        return -1;
-    }
-    if (cfg.is_server < 0) {
-        fprintf(stderr, "Missing [general] mode = \"server\" or \"client\"\n");
-        return -1;
-    }
     return 0;
 }
 

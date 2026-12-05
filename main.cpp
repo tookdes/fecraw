@@ -362,9 +362,25 @@ static int parse_cli(int argc, char *argv[], fecraw_config_t &cfg) {
         }
     }
 
+    // Validate after every config file and CLI override has been processed.
+    // This permits e.g. --config common.toml --client while still rejecting a
+    // standalone config that never selects a role.
     if (cfg.is_server < 0) {
-        fprintf(stderr, "Error: specify -s (server) or -c (client)\n");
-        print_usage();
+        fprintf(stderr, "Error: specify mode in TOML or use -s/-c\n");
+        return -1;
+    }
+    if (cfg.seq_mode < 0 || cfg.seq_mode > 4) {
+        fprintf(stderr, "Invalid --seq-mode: %d (expected 0..4)\n", cfg.seq_mode);
+        return -1;
+    }
+    if (cfg.socket_buf_size <= 0 || cfg.hb_len < 0 || cfg.tun_mtu <= 0 ||
+        cfg.fec_mtu <= 0 || cfg.mssfix < 0 || cfg.listen_port <= 0 ||
+        cfg.listen_port > 65535 || cfg.remote_port < 0 || cfg.remote_port > 65535) {
+        fprintf(stderr, "Invalid numeric configuration value\n");
+        return -1;
+    }
+    if (cfg.log_level < 0 || cfg.log_level > 5) {
+        fprintf(stderr, "Invalid --log-level: %d (expected 0..5)\n", cfg.log_level);
         return -1;
     }
     return 0;
