@@ -59,7 +59,7 @@ static void reset_peer_session(conn_info_t &conn_info) {
     g_rlnc_last_activity_s = 0;
 
     if (g_cfg.fec_adaptive)
-        g_adaptive.init(g_base_data, g_base_parity);
+        g_adaptive.reset(g_base_data, g_base_parity);
 
     if (g_cfg.small_packet_threshold > 0) {
         g_sp_send.init(g_cfg.small_packet_threshold,
@@ -68,7 +68,7 @@ static void reset_peer_session(conn_info_t &conn_info) {
     }
 
     if (g_cfg.enable_pacing)
-        g_fecraw_pacing.init(g_cfg.max_bandwidth);
+        g_fecraw_pacing.reset(g_cfg.max_bandwidth);
 }
 
 static int choose_tx_codec() {

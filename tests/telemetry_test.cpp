@@ -73,6 +73,7 @@ int main() {
 
     adaptive_fec_t planner;
     planner.init(20, 4);
+    planner.reset(20, 4);
     loss_snapshot_t synthetic;
     synthetic.floor_trusted = true;
     synthetic.floor = 0.20;
@@ -90,6 +91,7 @@ int main() {
     // immediately defining capacity as its own paced output.
     pacing_t pacer;
     pacer.init(0);
+    pacer.reset(0);
     uint64_t cold_first = pacer.reserve_delay_us(1000);
     uint64_t cold_second = pacer.reserve_delay_us(1000);
     assert(cold_first == 0);

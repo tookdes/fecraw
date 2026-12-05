@@ -59,6 +59,7 @@ struct pacing_t {
     double last_probe_rtt;
     double congestion_scale;
     bool enabled;
+    bool mu_initialized;
 
     bool feedback_ready;
     int feedback_samples;
@@ -69,6 +70,8 @@ struct pacing_t {
     int bw_bucket_idx;
     double bw_bucket_started_s;
 
+    pacing_t() : enabled(false), mu_initialized(false) {}
+
     static double now_s() {
         struct timespec ts;
         clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -76,7 +79,15 @@ struct pacing_t {
     }
 
     void init(int64_t max_bw_limit) {
-        pthread_mutex_init(&mu, NULL);
+        if (!mu_initialized) {
+            pthread_mutex_init(&mu, NULL);
+            mu_initialized = true;
+        }
+        reset(max_bw_limit);
+    }
+
+    void reset(int64_t max_bw_limit) {
+        pthread_mutex_lock(&mu);
         max_wire_bw = 0;
         min_rtt_s = 1e9;
         smoothed_rtt_s = 0;
@@ -103,9 +114,15 @@ struct pacing_t {
         std::memset(bw_buckets, 0, sizeof(bw_buckets));
         bw_bucket_idx = 0;
         bw_bucket_started_s = 0;
+        pthread_mutex_unlock(&mu);
     }
 
-    void destroy() { pthread_mutex_destroy(&mu); }
+    void destroy() {
+        if (!mu_initialized) return;
+        pthread_mutex_destroy(&mu);
+        mu_initialized = false;
+        enabled = false;
+    }
 
     bool has_feedback() const { return feedback_ready; }
 

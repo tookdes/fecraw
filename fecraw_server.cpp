@@ -70,7 +70,7 @@ static void reset_peer_session(conn_info_t &conn_info,
     g_srv_rlnc_last_activity_s = 0;
 
     if (g_cfg.fec_adaptive)
-        g_srv_adaptive.init(g_srv_base_data, g_srv_base_parity);
+        g_srv_adaptive.reset(g_srv_base_data, g_srv_base_parity);
 
     if (g_cfg.small_packet_threshold > 0) {
         g_srv_sp_send.init(g_cfg.small_packet_threshold,
@@ -79,7 +79,7 @@ static void reset_peer_session(conn_info_t &conn_info,
     }
 
     if (g_cfg.enable_pacing)
-        g_fecraw_pacing.init(g_cfg.max_bandwidth);
+        g_fecraw_pacing.reset(g_cfg.max_bandwidth);
 
     if (replacing)
         mylog(log_info, "[server] peer session reset, bridge generation=%llu\n",

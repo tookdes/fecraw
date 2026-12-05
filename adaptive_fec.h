@@ -35,6 +35,9 @@ struct adaptive_fec_t {
     double last_adjust_time;
     double last_window_adjust_time;
     pthread_mutex_t mu;
+    bool mu_initialized;
+
+    adaptive_fec_t() : mu_initialized(false) {}
 
     static double now_sec() {
         struct timespec ts;
@@ -43,6 +46,15 @@ struct adaptive_fec_t {
     }
 
     void init(int data, int parity) {
+        if (!mu_initialized) {
+            pthread_mutex_init(&mu, NULL);
+            mu_initialized = true;
+        }
+        reset(data, parity);
+    }
+
+    void reset(int data, int parity) {
+        pthread_mutex_lock(&mu);
         rs_data_shards = std::max(data, 1);
         rs_parity_shards = std::max(parity, 0);
         base_parity = rs_parity_shards;
@@ -55,10 +67,14 @@ struct adaptive_fec_t {
         window_rate = (double)parity_shards / (double)data_shards;
         last_adjust_time = 0;
         last_window_adjust_time = 0;
-        pthread_mutex_init(&mu, NULL);
+        pthread_mutex_unlock(&mu);
     }
 
-    void destroy() { pthread_mutex_destroy(&mu); }
+    void destroy() {
+        if (!mu_initialized) return;
+        pthread_mutex_destroy(&mu);
+        mu_initialized = false;
+    }
 
     static double target_residual_for_rtt(double rtt_s) {
         double target = 0.01;
