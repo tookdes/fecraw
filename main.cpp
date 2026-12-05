@@ -94,7 +94,16 @@ static void print_usage() {
     printf("  --rlnc-window <n>         RLNC source window 4..256, default: 64\n");
     printf("  --fec-timeout <ms>        RS FEC timeout, default: 8\n");
     printf("  --seq-mode <n>            TCP seq mode 0-4, default: 3\n");
-    printf("  --auto-rule               Auto add iptables rules\n");
+    printf("  --auto-rule / --no-auto-rule           Enable/disable automatic iptables rules\n");
+    printf("  --keep-reconnect / --no-keep-reconnect Enable/disable reconnect loop\n");
+    printf("  --disable-bpf             Disable udp2raw BPF filter\n");
+    printf("  --disable-anti-replay     Disable udp2raw anti-replay window\n");
+    printf("  --persist-tun             Keep TUN device persistent\n");
+    printf("  --manual-set-tun          Do not configure TUN addresses automatically\n");
+    printf("  --mssfix <n>              TCP MSS clamp\n");
+    printf("  --socket-buf-size <KiB>   Raw socket buffer size\n");
+    printf("  --hb-mode <n>             Raw transport heartbeat mode\n");
+    printf("  --hb-len <n>              Raw transport heartbeat payload length\n");
     printf("  --log-level <n>           0=never .. 5=debug\n");
     printf("  --adaptive-fec            Enable erasure-aware redundancy\n");
     printf("  --small-pkt <n>           Small packet threshold (bytes), 0=off\n");
@@ -127,6 +136,8 @@ static void apply_fec_globals(fecraw_config_t &cfg) {
 
     tun_mtu = cfg.tun_mtu;
     mssfix = cfg.mssfix;
+    persist_tun = cfg.persist_tun;
+    manual_set_tun = cfg.manual_set_tun;
     disable_fec = cfg.disable_fec;
 
     {
@@ -174,7 +185,7 @@ static void fill_raw_config(fecraw_config_t &cfg, raw_api_config_t &rcfg) {
     rcfg.log_level = cfg.log_level;
     rcfg.keep_reconnect = cfg.keep_reconnect;
 
-    strncpy(rcfg.key, cfg.key, sizeof(rcfg.key) - 1);
+    snprintf(rcfg.key, sizeof(rcfg.key), "%s", cfg.key);
 
     snprintf(rcfg.local_addr, sizeof(rcfg.local_addr), "%s:%d",
              cfg.listen_addr, cfg.listen_port);
@@ -204,7 +215,17 @@ static int parse_cli(int argc, char *argv[], fecraw_config_t &cfg) {
         {"fec-timeout",       required_argument, 0, 8},
         {"seq-mode",          required_argument, 0, 9},
         {"auto-rule",         no_argument,       0, 'a'},
+        {"no-auto-rule",      no_argument,       0, 19},
         {"keep-reconnect",    no_argument,       0, 10},
+        {"no-keep-reconnect", no_argument,       0, 20},
+        {"disable-bpf",       no_argument,       0, 21},
+        {"disable-anti-replay", no_argument,     0, 22},
+        {"persist-tun",       no_argument,       0, 23},
+        {"manual-set-tun",    no_argument,       0, 24},
+        {"mssfix",            required_argument, 0, 25},
+        {"socket-buf-size",   required_argument, 0, 26},
+        {"hb-mode",           required_argument, 0, 27},
+        {"hb-len",            required_argument, 0, 28},
         {"log-level",         required_argument, 0, 11},
         {"disable-fec",       no_argument,       0, 12},
         {"adaptive-fec",      no_argument,       0, 13},
@@ -225,7 +246,7 @@ static int parse_cli(int argc, char *argv[], fecraw_config_t &cfg) {
                     fprintf(stderr, "Failed to load config: %s\n", optarg);
                     return -1;
                 }
-                return 0;
+                break;
             case 'G':
                 generate_default_config(optarg, 1);
                 printf("Generated server config: %s\n", optarg);
@@ -241,8 +262,11 @@ static int parse_cli(int argc, char *argv[], fecraw_config_t &cfg) {
                 std::string s = optarg;
                 size_t colon = s.rfind(':');
                 if (colon != std::string::npos) {
-                    strncpy(cfg.listen_addr, s.substr(0, colon).c_str(), sizeof(cfg.listen_addr) - 1);
+                    snprintf(cfg.listen_addr, sizeof(cfg.listen_addr), "%s", s.substr(0, colon).c_str());
                     cfg.listen_port = atoi(s.substr(colon + 1).c_str());
+                } else {
+                    fprintf(stderr, "Invalid --listen: %s (expected ip:port)\n", optarg);
+                    return -1;
                 }
                 break;
             }
@@ -250,18 +274,25 @@ static int parse_cli(int argc, char *argv[], fecraw_config_t &cfg) {
                 std::string s = optarg;
                 size_t colon = s.rfind(':');
                 if (colon != std::string::npos) {
-                    strncpy(cfg.remote_addr, s.substr(0, colon).c_str(), sizeof(cfg.remote_addr) - 1);
+                    snprintf(cfg.remote_addr, sizeof(cfg.remote_addr), "%s", s.substr(0, colon).c_str());
                     cfg.remote_port = atoi(s.substr(colon + 1).c_str());
+                } else {
+                    fprintf(stderr, "Invalid --remote: %s (expected ip:port)\n", optarg);
+                    return -1;
                 }
                 break;
             }
-            case 'k': strncpy(cfg.key, optarg, sizeof(cfg.key) - 1); break;
-            case 'f': strncpy(cfg.fec_str, optarg, sizeof(cfg.fec_str) - 1); break;
+            case 'k': snprintf(cfg.key, sizeof(cfg.key), "%s", optarg); break;
+            case 'f': snprintf(cfg.fec_str, sizeof(cfg.fec_str), "%s", optarg); break;
             case 'a': cfg.auto_iptables = 1; break;
             case 1:
                 if (strcmp(optarg, "faketcp") == 0) cfg.raw_mode = 0;
                 else if (strcmp(optarg, "udp") == 0) cfg.raw_mode = 1;
                 else if (strcmp(optarg, "icmp") == 0) cfg.raw_mode = 2;
+                else {
+                    fprintf(stderr, "Invalid --raw-mode: %s (expected faketcp/udp/icmp)\n", optarg);
+                    return -1;
+                }
                 break;
             case 2:
                 if (strcmp(optarg, "aes128cfb") == 0) cfg.cipher_mode = 0;
@@ -271,6 +302,10 @@ static int parse_cli(int argc, char *argv[], fecraw_config_t &cfg) {
                 else if (strcmp(optarg, "aes256gcm") == 0) cfg.cipher_mode = 4;
                 else if (strcmp(optarg, "chacha20poly1305") == 0) cfg.cipher_mode = 5;
                 else if (strcmp(optarg, "auto") == 0) cfg.cipher_mode = 6;
+                else {
+                    fprintf(stderr, "Invalid --cipher: %s\n", optarg);
+                    return -1;
+                }
                 break;
             case 3:
                 if (strcmp(optarg, "hmac_sha1") == 0) cfg.auth_mode = 0;
@@ -278,9 +313,13 @@ static int parse_cli(int argc, char *argv[], fecraw_config_t &cfg) {
                 else if (strcmp(optarg, "crc32") == 0) cfg.auth_mode = 2;
                 else if (strcmp(optarg, "simple") == 0) cfg.auth_mode = 3;
                 else if (strcmp(optarg, "none") == 0) cfg.auth_mode = 4;
+                else {
+                    fprintf(stderr, "Invalid --auth: %s\n", optarg);
+                    return -1;
+                }
                 break;
-            case 4: strncpy(cfg.subnet, optarg, sizeof(cfg.subnet) - 1); break;
-            case 5: strncpy(cfg.tun_dev, optarg, sizeof(cfg.tun_dev) - 1); break;
+            case 4: snprintf(cfg.subnet, sizeof(cfg.subnet), "%s", optarg); break;
+            case 5: snprintf(cfg.tun_dev, sizeof(cfg.tun_dev), "%s", optarg); break;
             case 6: cfg.tun_mtu = atoi(optarg); break;
             case 8: cfg.fec_timeout = atoi(optarg); break;
             case 9: cfg.seq_mode = atoi(optarg); break;
@@ -305,6 +344,16 @@ static int parse_cli(int argc, char *argv[], fecraw_config_t &cfg) {
                 if (cfg.rlnc_window < 4) cfg.rlnc_window = 4;
                 if (cfg.rlnc_window > 256) cfg.rlnc_window = 256;
                 break;
+            case 19: cfg.auto_iptables = 0; break;
+            case 20: cfg.keep_reconnect = 0; break;
+            case 21: cfg.disable_bpf = 1; break;
+            case 22: cfg.disable_anti_replay = 1; break;
+            case 23: cfg.persist_tun = 1; break;
+            case 24: cfg.manual_set_tun = 1; break;
+            case 25: cfg.mssfix = atoi(optarg); break;
+            case 26: cfg.socket_buf_size = atoi(optarg); break;
+            case 27: cfg.hb_mode = atoi(optarg); break;
+            case 28: cfg.hb_len = atoi(optarg); break;
             case 'h': print_usage(); exit(0);
             default: print_usage(); exit(1);
         }
