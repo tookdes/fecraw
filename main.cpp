@@ -406,6 +406,12 @@ int main(int argc, char *argv[]) {
 
     raw_api_config_t rcfg;
     fill_raw_config(g_cfg, rcfg);
+
+    // AEAD already authenticates and encrypts the entire raw payload. Keep
+    // dest.cook enabled for protocol-v2 telemetry/pacing, but skip the legacy
+    // inner CRC32/obscure/XOR transform.
+    fecraw_disable_inner_cook = (g_cfg.cipher_mode == 4 || g_cfg.cipher_mode == 5);
+
     raw_api_init(&rcfg);
     atexit(raw_api_cleanup);
     raw_api_setup();

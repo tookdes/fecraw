@@ -6,9 +6,9 @@
  * functions so that fecraw (compiled with UDPspeeder headers) can call
  * into udp2raw without any symbol conflicts.
  *
- * After compilation, this .o is combined with all other udp2raw .o files
- * via `ld -r`, and then `objcopy` localizes everything except the
- * raw_api_* symbols.
+ * udp2raw is built into libudp2raw_raw.so with hidden visibility. Only the
+ * raw_api_* C ABI is exported, so duplicate UDPspeeder/udp2raw globals stay
+ * isolated by the shared-library boundary.
  */
 
 #include "common.h"

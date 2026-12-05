@@ -25,6 +25,7 @@ int disable_replay_filter = 0;
 
 int disable_obscure = 0;
 int disable_xor = 0;
+int fecraw_disable_inner_cook = 0;
 
 int random_drop = 0;
 
@@ -272,6 +273,7 @@ int put_crc32(char *s, int &len) {
 }
 
 int do_cook(char *data, int &len) {
+    if (fecraw_disable_inner_cook) return 0;
     put_crc32(data, len);
     if (!disable_obscure) do_obscure(data, len);
     if (!disable_xor) encrypt_0(data, len, key_string);
@@ -279,6 +281,7 @@ int do_cook(char *data, int &len) {
 }
 
 int de_cook(char *s, int &len) {
+    if (fecraw_disable_inner_cook) return 0;
     if (!disable_xor) decrypt_0(s, len, key_string);
     if (!disable_obscure) {
         int ret = de_obscure(s, len);
