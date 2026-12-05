@@ -13,3 +13,11 @@ The protocol-v2 loss estimator, erasure-floor separation, residual-loss FEC sizi
 The RLNC codec specifically follows Queqiao protocol-1's bounded repair-window structure, GF(256) primitive polynomial `0x11d`, and deterministic RID/index coefficient-generation rule, adapted here to fecraw's packet-oriented TUN data plane and C++ runtime.
 
 The MIT license permits use, modification, and redistribution provided the copyright and permission notice are retained. The repository root `LICENSE` and this notice retain the required attribution for the adapted work.
+
+
+## NRUP
+
+- Project: https://github.com/Nyarime/NRUP
+- License: see the upstream repository
+
+Earlier fecraw experiments used NRUP as a reference for adaptive FEC, small-packet redundancy and congestion-control ideas. The full NRUP source mirror is no longer vendored because it is not part of the fecraw build; attribution and the upstream link are retained here.

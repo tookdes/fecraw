@@ -21,7 +21,10 @@ fi
 
 info "Checking build dependencies..."
 if ! command -v g++ &>/dev/null; then
-    error "g++ not found. Install with: apt install g++ build-essential"
+    error "g++ not found. Install with: apt install build-essential"
+fi
+if [ ! -f /usr/include/openssl/evp.h ]; then
+    error "OpenSSL development headers not found. Install with: apt install libssl-dev"
 fi
 
 info "Building fecraw..."

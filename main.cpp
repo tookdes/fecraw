@@ -9,8 +9,8 @@
  *   Thread 2: socketpair -> AES encrypt -> fakeTCP wrap -> raw socket -> network
  *   (and reverse for incoming)
  *
- * Symbol isolation: udp2raw is compiled separately, all its symbols
- * are localized via objcopy, and accessed only through raw_api.h.
+ * Symbol isolation: udp2raw is compiled as libudp2raw_raw.so with hidden
+ * visibility and accessed only through the exported raw_api.h C ABI.
  */
 
 #include "common.h"
