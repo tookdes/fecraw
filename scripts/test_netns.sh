@@ -173,9 +173,15 @@ for _ in $(seq 1 25); do
 done
 [ "$PING_OK" -eq 1 ] || fail "TUN ping never crossed fakeTCP/AEAD/FEC bridge"
 
-# Exercise several small packets through the fast path, not just one handshake.
+# Exercise several small packets through the fast path.
 sudo ip netns exec "$CLIENT_NS" ping -n -c 5 -W 1 10.22.22.1 >/dev/null ||
     fail "steady-state small-packet ping failed"
+
+# 900-byte ICMP payload is well above --small-pkt 256 and therefore must use
+# the normal RS encoder/decoder rather than the duplicate-small-packet path.
+log "probing normal RS FEC path with a large inner packet"
+sudo ip netns exec "$CLIENT_NS" ping -n -c 3 -W 1 -s 900 10.22.22.1 >/dev/null ||
+    fail "large-packet RS FEC ping failed"
 
 log "sending SIGTERM to both real fecraw PIDs"
 sudo kill -TERM "$CLIENT_PID"
@@ -198,4 +204,4 @@ if sudo ip netns exec "$CLIENT_NS" iptables -S 2>/dev/null | grep -q 'udp2rawDwr
     fail "client left udp2raw iptables chains after SIGTERM"
 fi
 
-log "PASS: handshake + AEAD + small-packet TUN + SIGTERM + iptables cleanup"
+log "PASS: handshake + AEAD + small-packet + RS-FEC TUN + SIGTERM + iptables cleanup"
