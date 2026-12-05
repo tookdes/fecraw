@@ -26,6 +26,9 @@ extern int seq_mode;
 extern int disable_bpf_filter;
 extern int use_tcp_dummy_socket;
 extern int bridge_mode;
+extern int about_to_exit;
+
+static int raw_cleanup_done = 0;
 
 extern "C" {
 
@@ -53,13 +56,16 @@ void raw_api_init(const raw_api_config_t *cfg) {
     seq_mode = cfg->seq_mode;
     auto_add_iptables_rule = cfg->auto_iptables;
     disable_anti_replay = cfg->disable_anti_replay;
+    disable_bpf_filter = cfg->disable_bpf_filter;
     hb_mode = cfg->hb_mode;
     hb_len = cfg->hb_len;
     socket_buf_size = cfg->socket_buf_size;
     log_level = cfg->log_level;
 
-    if (cfg->key[0] != '\0')
+    if (cfg->key[0] != '\0') {
         strncpy(key_string, cfg->key, sizeof(key_string) - 1);
+        key_string[sizeof(key_string) - 1] = '\0';
+    }
 
     if (cfg->local_addr[0] != '\0')
         local_addr.from_str((char *)cfg->local_addr);
@@ -77,9 +83,19 @@ void raw_api_init(const raw_api_config_t *cfg) {
 }
 
 void raw_api_setup(void) {
+    raw_cleanup_done = 0;
     my_init_keys(key_string, program_mode == client_mode ? 1 : 0);
     iptables_rule();
     init_raw_socket();
+}
+
+void raw_api_cleanup(void) {
+    if (raw_cleanup_done) return;
+    raw_cleanup_done = 1;
+    about_to_exit = 1;
+#ifdef UDP2RAW_LINUX
+    clear_iptables_rule();
+#endif
 }
 
 int raw_api_client_loop(int bridge_fd) {

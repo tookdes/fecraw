@@ -46,6 +46,9 @@ RAW_API void raw_api_init(const struct raw_api_config_t *cfg);
 
 RAW_API void raw_api_setup(void);
 
+/* Idempotent process-level cleanup for rules owned by the raw transport. */
+RAW_API void raw_api_cleanup(void);
+
 RAW_API int raw_api_client_loop(int bridge_fd);
 
 RAW_API int raw_api_server_loop(int bridge_fd);

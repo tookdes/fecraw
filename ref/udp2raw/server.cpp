@@ -17,10 +17,23 @@
 #include "fd_manager.h"
 
 extern int bridge_mode;
-static fd64_t g_bridge_fd64 = 0;
+fd64_t g_bridge_fd64 = 0;
 static conn_info_t *g_bridge_conn = NULL;
 static u32_t g_bridge_conv = 0;
 static int g_bridge_conv_valid = 0;
+
+void server_bridge_on_conn_erased(conn_info_t *conn) {
+    if (!bridge_mode || conn == NULL) return;
+    if (g_bridge_conn == conn) {
+        g_bridge_conn = NULL;
+        g_bridge_conv_valid = 0;
+        if (g_bridge_fd64 != 0 && fd_manager.exist(g_bridge_fd64) &&
+            fd_manager.exist_info(g_bridge_fd64) &&
+            fd_manager.get_info(g_bridge_fd64).p_conn_info == conn) {
+            fd_manager.get_info(g_bridge_fd64).p_conn_info = NULL;
+        }
+    }
+}
 
 int server_on_timer_multi(conn_info_t &conn_info)  // for server. called when a timer is ready in epoll.for server,there will be one timer for every connection
 // there is also a global timer for server,but its not handled here
@@ -41,7 +54,10 @@ int server_on_timer_multi(conn_info_t &conn_info)  // for server. called when a 
     assert(conn_info.state.server_current_state == server_ready);
 
     if (conn_info.state.server_current_state == server_ready) {
-        conn_info.blob->conv_manager.s.clear_inactive(ip_port);
+        // The bridge fd is process-wide, not a per-conversation UDP socket.
+        // Keep its single conv mapping alive for the lifetime of the raw session.
+        if (!bridge_mode)
+            conn_info.blob->conv_manager.s.clear_inactive(ip_port);
         /*
         if( get_current_time()-conn_info.last_hb_recv_time>heartbeat_timeout )
         {
@@ -190,6 +206,14 @@ int server_on_raw_recv_pre_ready(conn_info_t &conn_info, char *ip_port, u32_t tm
         if (conn_manager.ready_num >= max_ready_conn_num) {
             mylog(log_info, "[%s]max_ready_conn_num,cant turn to ready\n", ip_port);
             conn_info.state.server_current_state = server_idle;
+            return 0;
+        }
+
+        if (bridge_mode && g_bridge_conn != NULL && g_bridge_conn != &conn_info &&
+            g_bridge_conn->state.server_current_state == server_ready) {
+            mylog(log_warn, "[%s]bridge mode is single-client; rejecting additional client\n", ip_port);
+            conn_info.state.server_current_state = server_idle;
+            conn_info.oppsite_const_id = 0;
             return 0;
         }
 

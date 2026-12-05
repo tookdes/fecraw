@@ -540,7 +540,8 @@ int client_on_udp_recv(conn_info_t &conn_info) {
     if (bridge_mode) {
         static u32_t bridge_conv = 0;
         static int bridge_conv_init = 0;
-        if (!bridge_conv_init) {
+        if (!bridge_conv_init ||
+            !conn_info.blob->conv_manager.c.is_conv_used(bridge_conv)) {
             bridge_conv = conn_info.blob->conv_manager.c.get_new_conv();
             address_t dummy;
             memset(&dummy, 0, sizeof(dummy));

@@ -25,6 +25,11 @@
 #include <getopt.h>
 #include <signal.h>
 
+#if defined(__aarch64__) && defined(__linux__)
+#include <sys/auxv.h>
+#include <asm/hwcap.h>
+#endif
+
 #ifdef __x86_64__
 #include <cpuid.h>
 static int detect_aesni() {
@@ -32,8 +37,16 @@ static int detect_aesni() {
     __cpuid(1, eax, ebx, ecx, edx);
     return (ecx >> 25) & 1;
 }
+#elif defined(__aarch64__) && defined(__linux__)
+static int detect_aesni() {
+#ifdef HWCAP_AES
+    return (getauxval(AT_HWCAP) & HWCAP_AES) != 0;
+#else
+    return 0;
+#endif
+}
 #elif defined(__aarch64__)
-static int detect_aesni() { return 1; }
+static int detect_aesni() { return 0; }
 #else
 static int detect_aesni() { return 0; }
 #endif
@@ -154,7 +167,7 @@ static void fill_raw_config(fecraw_config_t &cfg, raw_api_config_t &rcfg) {
     rcfg.seq_mode = cfg.seq_mode;
     rcfg.auto_iptables = cfg.auto_iptables;
     rcfg.disable_anti_replay = cfg.disable_anti_replay;
-    rcfg.disable_bpf_filter = 0;
+    rcfg.disable_bpf_filter = cfg.disable_bpf;
     rcfg.hb_mode = cfg.hb_mode;
     rcfg.hb_len = cfg.hb_len;
     rcfg.socket_buf_size = cfg.socket_buf_size * 1024;
@@ -310,10 +323,12 @@ static void sigpipe_cb(struct ev_loop *l, ev_signal *w, int revents) {
 }
 static void sigterm_cb(struct ev_loop *l, ev_signal *w, int revents) {
     mylog(log_info, "got sigterm, exit");
+    raw_api_cleanup();
     myexit(0);
 }
 static void sigint_cb(struct ev_loop *l, ev_signal *w, int revents) {
     mylog(log_info, "got sigint, exit");
+    raw_api_cleanup();
     myexit(0);
 }
 
@@ -324,8 +339,6 @@ int main(int argc, char *argv[]) {
     assert(sizeof(unsigned short) == 2);
     assert(sizeof(unsigned int) == 4);
     assert(sizeof(unsigned long long) == 8);
-
-    dup2(1, 2);
 
     if (argc == 1) {
         print_usage();
@@ -345,6 +358,7 @@ int main(int argc, char *argv[]) {
     raw_api_config_t rcfg;
     fill_raw_config(g_cfg, rcfg);
     raw_api_init(&rcfg);
+    atexit(raw_api_cleanup);
     raw_api_setup();
 
     struct ev_loop *loop = ev_default_loop(0);

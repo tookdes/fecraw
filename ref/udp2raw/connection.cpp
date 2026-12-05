@@ -9,6 +9,10 @@
 #include "encrypt.h"
 #include "fd_manager.h"
 
+extern int bridge_mode;
+extern fd64_t g_bridge_fd64;
+extern void server_bridge_on_conn_erased(conn_info_t *conn);
+
 int disable_anti_replay = 0;  // if anti_replay windows is diabled
 
 const int disable_conn_clear = 0;  // a raw connection is called conn.
@@ -219,6 +223,10 @@ int conn_manager_t::erase(unordered_map<address_t, conn_info_t *>::iterator eras
         fd_manager.fd64_close(erase_it->second->timer_fd64);
 
         erase_it->second->timer_fd64 = 0;
+        // The server bridge caches this conn_info in its shared fd metadata.
+        // Clear those aliases before the object is freed.
+        if (bridge_mode)
+            server_bridge_on_conn_erased(erase_it->second);
         // timer_fd_mp.erase(erase_it->second->timer_fd);
         // close(erase_it->second->timer_fd);// close will auto delte it from epoll
         delete (erase_it->second);
@@ -649,6 +657,9 @@ void server_clear_function(u64_t u64)  // used in conv_manager in server mode.fo
     }*/
     // mylog(log_fatal,"size:%d !!!!\n",conn_manager.udp_fd_mp.size());
     fd64_t fd64 = u64;
+    // In bridge mode every logical conv maps to the one process-wide
+    // socketpair. Expiring/destroying a conv must never close that shared fd.
+    if (bridge_mode && fd64 == g_bridge_fd64) return;
     assert(fd_manager.exist(fd64));
     fd_manager.fd64_close(fd64);
 

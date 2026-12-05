@@ -371,7 +371,9 @@ int fecraw_server_event_loop() {
     conn_info_t *conn_info_p = new conn_info_t;
     conn_info_t &conn_info = *conn_info_p;
 
-    struct ev_loop *loop = ev_loop_new(0);
+    // main() installs process signal watchers on the default loop; run
+    // the data plane on that same loop so SIGINT/SIGTERM are actually delivered.
+    struct ev_loop *loop = ev_default_loop(0);
     assert(loop != NULL);
     conn_info.loop = loop;
 
@@ -414,7 +416,6 @@ int fecraw_server_event_loop() {
     mylog(log_info, "fecraw server event loop started\n");
     ev_run(loop, 0);
 
-    ev_loop_destroy(loop);
     myexit(0);
     return 0;
 }
